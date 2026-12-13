@@ -1,12 +1,11 @@
 //! TopWisdom TL-410C as a KizamuBeam machine backend (serial Session + GRBL-like status).
 //!
-//! Shared Move/Frame path (Start gated off until real `.out` paths):
+//! Shared Move/Frame path (Start gated; Save/upload emit path layers):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
 //! - absolute `G0` / `$J=G90` / Frame corners → OnlineOperate **`0x2C` / `0x85`**
 //!   (AutoLaser Axis plane absolute; same packing as work-origin Home)
-//! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) still allowed for panel Reading File / Range
-//! - **Start + Start-tail refused** — builder still reskins AutoLaser bbox scaffold;
-//!   tube-on would cut a full-power rectangle, not design paths (TPR-9)
+//! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) → `build_save_out_from_gcode` (N layers)
+//! - **Start + Start-tail refused** — `build_centred_job_out` is not on this path (TPR-9)
 //!
 //! **No live cut / fire:** shop machine has no chiller. Do not pursue powered Start or
 //! tube-on validation. Non-zero power overlay (`c0` slots / S→14-bit) and Start-tail
@@ -525,7 +524,7 @@ impl<E: Events> TopWisdomStreamer<E> {
                 self.state_name = "Run";
                 self.emit_status();
                 self.events.line(&format!(
-                    "[TopWisdom] sending scaffold .out ({} bytes, serial raw){}…",
+                    "[TopWisdom] sending path .out ({} bytes, serial raw){}…",
                     out.len(),
                     if upload_only {
                         " (upload only, no Start tail)"
@@ -746,7 +745,7 @@ fn laser_off_path_mm(lines: &[String]) -> Option<Vec<(f64, f64)>> {
     Some(out)
 }
 
-/// Panel-ready `.out` from G-code — shared with offline Save (see core `build_out_from_gcode_lines`).
+/// Panel-ready path `.out` from G-code — Save / upload (not Start).
 fn lines_to_out_bytes(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
     build_out_from_gcode_lines(lines, default_name)
 }

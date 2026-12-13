@@ -6,8 +6,8 @@
 //! Cut power/feed default to zero — do not invent fire.
 
 use crate::topwisdom_body::{
-    build_layered_job_out, hatch_path_ops, mm_to_units, polyline_path_ops, tzoutput_layer_a_header,
-    tzoutput_layer_b_header, LayerHeaderSpec, PathLayer, PathOp, ScaffoldCutParams,
+    build_layered_job_out, hatch_path_ops, mm_to_units, per_mille_to_14bit, polyline_path_ops,
+    LayerHeaderSpec, PathLayer, PathOp, ScaffoldCutParams,
 };
 
 /// Vendor circle used ~192 compact steps (r ≈ 36.3 mm).
@@ -42,17 +42,41 @@ pub struct CanvasLayer {
     pub geom: Vec<CanvasGeom>,
 }
 
-/// Path-bearing header with **zero** power/feed. `e0 11` / `cd` follow the
-/// Tzoutput two-layer sample (index 0 or 1). Index ≥ 2 reuses layer-B bytes —
-/// **unconfirmed** (no 3-layer vendor file).
+/// `cd 01 <sub>`: layer 0 = `00`, layer 1 = `02` (Tzoutput). Further layers
+/// `2*i` (**INFERENCE**, no AutoLaser N>2 file).
+pub fn inferred_cd_sub(index: usize) -> u8 {
+    match index {
+        0 => 0,
+        1 => 2,
+        n => (2 * n).min(0x7F) as u8,
+    }
+}
+
+/// `e0 11` payload: layer 0/1 match Tzoutput exactly. Index ≥ 2 uses
+/// `[00, 2i+1, 00, 00, 00, 7f, 00, 00]` (**INFERENCE**).
+pub fn inferred_e0_11(index: usize) -> [u8; 8] {
+    match index {
+        0 => [0x00, 0x01, 0x00, 0x7F, 0x00, 0x00, 0x00, 0x00],
+        1 => [0x00, 0x03, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x00],
+        n => {
+            let odd = (2 * n + 1).min(0x7F) as u8;
+            [0x00, odd, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x00]
+        }
+    }
+}
+
+/// Path-bearing header. Power/feed default to zero; pass [`path_layer_header_cut`]
+/// for per-layer S/F. `cd`/`e0 11` as [`inferred_cd_sub`] / [`inferred_e0_11`].
 pub fn path_layer_header(index: usize) -> LayerHeaderSpec {
-    let mut spec = if index == 0 {
-        tzoutput_layer_a_header()
-    } else {
-        tzoutput_layer_b_header()
-    };
-    spec.cut = ScaffoldCutParams::default();
-    spec
+    path_layer_header_cut(index, ScaffoldCutParams::default())
+}
+
+pub fn path_layer_header_cut(index: usize, cut: ScaffoldCutParams) -> LayerHeaderSpec {
+    LayerHeaderSpec {
+        cd_sub: inferred_cd_sub(index),
+        e0_11: inferred_e0_11(index),
+        cut,
+    }
 }
 
 fn geom_points_mm(g: &CanvasGeom) -> Vec<(f64, f64)> {
@@ -153,6 +177,171 @@ pub fn canvas_geom_to_ops(geom: &[CanvasGeom], origin_mm: (f64, f64)) -> Vec<Pat
         }
     }
     out
+}
+
+/// Per-layer S (0..=100 on TopWisdom `sMax=100`) and F (mm/min) → `c0`/`c5`.
+/// Does **not** take job-wide max power.
+pub fn cut_params_from_layer_sf(s: f64, f_mm_min: f64) -> ScaffoldCutParams {
+    let mut cut = ScaffoldCutParams::default();
+    if s > 0.0 {
+        let permille = (s.clamp(0.0, 100.0) * 10.0) as u32;
+        cut.power_14bit = per_mille_to_14bit(permille) as i64;
+    }
+    if f_mm_min > 0.0 {
+        let feed = ((f_mm_min / 60.0) * 1000.0 + 0.5) as i64;
+        cut.feed_sub2 = feed.max(0);
+        cut.feed_sub4 = feed.saturating_mul(50).max(0);
+    }
+    cut
+}
+
+struct LayerAcc {
+    geom: Vec<CanvasGeom>,
+    poly: Vec<(f64, f64)>,
+    max_s: f64,
+    max_f: f64,
+}
+
+impl LayerAcc {
+    fn new() -> Self {
+        Self {
+            geom: Vec::new(),
+            poly: Vec::new(),
+            max_s: 0.0,
+            max_f: 0.0,
+        }
+    }
+
+    fn flush_poly(&mut self) {
+        if self.poly.len() >= 2 {
+            self.geom.push(CanvasGeom::Polyline {
+                pts_mm: std::mem::take(&mut self.poly),
+                flag20: true,
+            });
+        } else {
+            self.poly.clear();
+        }
+    }
+
+    fn into_canvas_layer(mut self, index: usize) -> Option<CanvasLayer> {
+        self.flush_poly();
+        if self.geom.is_empty() {
+            return None;
+        }
+        Some(CanvasLayer {
+            header: path_layer_header_cut(index, cut_params_from_layer_sf(self.max_s, self.max_f)),
+            geom: self.geom,
+        })
+    }
+}
+
+fn parse_kb_tw_layer(line: &str) -> Option<i32> {
+    let t = line.trim();
+    let rest = t.strip_prefix(";KB_TW_LAYER=")?;
+    let id = rest.split_whitespace().next()?.split('=').next()?;
+    id.parse().ok()
+}
+
+/// Split G-code into one [`CanvasLayer`] per `;KB_TW_LAYER=` (KizamuBeam UI layer).
+/// Without markers, all cut moves are layer 0. G0 / S0 are travel (break polyline).
+pub fn canvas_layers_from_gcode(lines: &[String]) -> Result<Vec<CanvasLayer>, String> {
+    let mut layers: Vec<(i32, LayerAcc)> = Vec::new();
+    let mut cur_id = 0i32;
+    let mut acc = LayerAcc::new();
+    let mut cx = 0.0f64;
+    let mut cy = 0.0f64;
+    let mut s = 0.0f64;
+    let mut f = 0.0f64;
+    let mut g1 = false;
+
+    let flush_layer = |id: i32, acc: LayerAcc, layers: &mut Vec<(i32, LayerAcc)>| {
+        if !acc.geom.is_empty() || acc.poly.len() >= 2 {
+            layers.push((id, acc));
+        }
+    };
+
+    for raw in lines {
+        let l = raw.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if let Some(id) = parse_kb_tw_layer(l) {
+            acc.flush_poly();
+            flush_layer(cur_id, acc, &mut layers);
+            acc = LayerAcc::new();
+            cur_id = id;
+            continue;
+        }
+        if l.starts_with(';') {
+            continue;
+        }
+        let mut nx = cx;
+        let mut ny = cy;
+        let mut is_move = false;
+        for tok in l.split_whitespace() {
+            if tok == "G0" || tok == "G00" {
+                g1 = false;
+                is_move = true;
+            } else if tok == "G1" || tok == "G01" {
+                g1 = true;
+                is_move = true;
+            } else if let Some(v) = tok.strip_prefix('X').and_then(|t| t.parse().ok()) {
+                nx = v;
+                is_move = true;
+            } else if let Some(v) = tok.strip_prefix('Y').and_then(|t| t.parse().ok()) {
+                ny = v;
+                is_move = true;
+            } else if let Some(v) = tok.strip_prefix('S').and_then(|t| t.parse().ok()) {
+                s = v;
+            } else if let Some(v) = tok.strip_prefix('F').and_then(|t| t.parse().ok()) {
+                f = v;
+            }
+        }
+        if !is_move {
+            continue;
+        }
+        let cut = g1 && s > 0.0;
+        if cut {
+            acc.max_s = acc.max_s.max(s);
+            acc.max_f = acc.max_f.max(f);
+            if acc.poly.is_empty() {
+                acc.poly.push((cx, cy));
+            }
+            acc.poly.push((nx, ny));
+        } else {
+            acc.flush_poly();
+        }
+        cx = nx;
+        cy = ny;
+    }
+    acc.flush_poly();
+    flush_layer(cur_id, acc, &mut layers);
+
+    let mut out = Vec::new();
+    let mut emit_i = 0usize;
+    for (_id, acc) in layers {
+        if let Some(layer) = acc.into_canvas_layer(emit_i) {
+            out.push(layer);
+            emit_i += 1;
+        }
+    }
+    if out.is_empty() {
+        return Err("keine Schnittbewegungen".into());
+    }
+    Ok(out)
+}
+
+/// Save / upload `.out` from G-code (N KB layers). **Not** Start.
+pub fn build_save_out_from_gcode(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
+    let mut filename = default_name.to_string();
+    for raw in lines {
+        if let Some(name) = raw.trim().strip_prefix(";KB_OUT=") {
+            filename = name.trim().to_string();
+            break;
+        }
+    }
+    let layers = canvas_layers_from_gcode(lines)?;
+    build_job_out_from_canvas(&filename, &layers)
 }
 
 /// Emit an on-disk XOR `.out` from canvas layers. Extents from geometry bbox.
@@ -306,5 +495,56 @@ mod tests {
             .count();
         assert_eq!(e2, 1, "one-layer job: only the section-end e2 02");
         assert!(f.body.ends_with(&BODY_SECTION_END));
+    }
+
+    #[test]
+    fn inferred_headers_match_tzoutput_first_two_layers() {
+        let a = crate::topwisdom_body::tzoutput_layer_a_header();
+        let b = crate::topwisdom_body::tzoutput_layer_b_header();
+        assert_eq!(inferred_cd_sub(0), a.cd_sub);
+        assert_eq!(inferred_e0_11(0), a.e0_11);
+        assert_eq!(inferred_cd_sub(1), b.cd_sub);
+        assert_eq!(inferred_e0_11(1), b.e0_11);
+        assert_eq!(inferred_cd_sub(2), 4);
+        assert_eq!(inferred_e0_11(2)[1], 5);
+    }
+
+    #[test]
+    fn gcode_n_layers_map_per_layer_power_not_job_max() {
+        let lines = [
+            ";KB_OUT=NLAY",
+            ";KB_TW_LAYER=0 sub=-1",
+            "G0 X0 Y0",
+            "G1 X10 Y0 S20 F1000",
+            ";KB_TW_LAYER=2 sub=-1",
+            "G0 X0 Y12",
+            "G1 X8 Y12 S30 F2000",
+            ";KB_TW_LAYER=5 sub=0",
+            "G0 X0 Y20",
+            "G1 X5 Y20 S10 F500",
+        ]
+        .map(str::to_string);
+        let parsed = canvas_layers_from_gcode(&lines).expect("parse");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].header.cut.power_14bit, per_mille_to_14bit(200) as i64);
+        assert_eq!(parsed[1].header.cut.power_14bit, per_mille_to_14bit(300) as i64);
+        assert_eq!(parsed[2].header.cut.power_14bit, per_mille_to_14bit(100) as i64);
+        assert!(parsed[1].header.cut.power_14bit != parsed[0].header.cut.power_14bit);
+        assert_eq!(parsed[0].header.cd_sub, 0);
+        assert_eq!(parsed[1].header.cd_sub, 2);
+        assert_eq!(parsed[2].header.cd_sub, 4);
+
+        let bytes = build_save_out_from_gcode(&lines, "NLAY").expect("emit");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        let e2 = f
+            .body
+            .windows(2)
+            .filter(|w| *w == [op::MARKER, 0x02])
+            .count();
+        assert_eq!(e2, 3, "two follow-on headers + trailer");
+        let (name, w, h) = inspect_out_file(&bytes).expect("inspect");
+        assert_eq!(name, "NLAY");
+        assert!(w >= 8.0 && w <= 10.02, "w={w}");
+        assert!(h >= 19.0, "h={h}");
     }
 }

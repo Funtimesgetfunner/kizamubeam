@@ -1244,32 +1244,11 @@ pub fn inspect_out_file(bytes: &[u8]) -> Result<(String, f64, f64), String> {
     ))
 }
 
-/// Build a panel-ready XOR `.out` from G-code lines (same path as KizamuBeam Start).
-///
-/// Optional `;KB_OUT=<name>` sets the filename stem; otherwise `default_name`.
-/// Extents via [`gcode_scaffold_extents_mm`]; S/F overlay scaffold cut slots.
+/// Save / upload XOR `.out` from G-code: N KizamuBeam layers → [`build_layered_job_out`].
+/// **Not** the Start path (`build_centred_job_out` stays off Start).
+/// Optional `;KB_OUT=` filename; `;KB_TW_LAYER=` splits UI layers (per-layer S/F).
 pub fn build_out_from_gcode_lines(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
-    let mut filename = default_name.to_string();
-    for raw in lines {
-        if let Some(name) = raw.trim().strip_prefix(";KB_OUT=") {
-            filename = name.trim().to_string();
-            break;
-        }
-    }
-    let (width, height, max_s, max_f) =
-        gcode_scaffold_extents_mm(lines).ok_or_else(|| "keine Bewegungspunkte".to_string())?;
-    let mut cut = ScaffoldCutParams::default();
-    if max_s > 0.0 {
-        let permille = (max_s.clamp(0.0, 100.0) * 10.0) as u32;
-        cut.power_14bit = per_mille_to_14bit(permille) as i64;
-    }
-    if max_f > 0.0 {
-        // mm/min → vendor µm-ish; sub4 loosely mirrors the 100000≈100mm fixture scale.
-        let feed = ((max_f / 60.0) * 1000.0 + 0.5) as i64;
-        cut.feed_sub2 = feed.max(0);
-        cut.feed_sub4 = feed.saturating_mul(50).max(0);
-    }
-    build_centred_job_out_ex(&filename, width, height, cut)
+    crate::topwisdom_geom::build_save_out_from_gcode(lines, default_name)
 }
 
 /// Width/height (mm) for a centred scaffold from G-code move points.
@@ -2082,11 +2061,23 @@ mod tests {
     }
 
     #[test]
-    fn build_out_from_gcode_matches_centred_scaffold() {
-        let lines = ["G0 X0 Y0", "G1 X10 Y0", "G1 X10 Y10", "G1 X0 Y10"].map(str::to_string);
+    fn build_out_from_gcode_is_path_job_not_centred_scaffold() {
+        let lines = [
+            "G0 X0 Y0",
+            "G1 X10 Y0 S20 F1000",
+            "G1 X10 Y10 S20 F1000",
+            "G1 X0 Y10 S20 F1000",
+        ]
+        .map(str::to_string);
         let got = build_out_from_gcode_lines(&lines, "SAVE").expect("build");
-        let want = build_centred_job_out("SAVE", 10.0, 10.0).expect("want");
-        assert_eq!(got, want);
+        let want = build_centred_job_out("SAVE", 10.0, 10.0).expect("bbox");
+        assert_ne!(got, want, "Save must not be extents-only scaffold");
+        let (name, w, h) = inspect_out_file(&got).expect("inspect");
+        assert_eq!(name, "SAVE");
+        assert!((w - 10.0).abs() < 0.02, "w={w}");
+        assert!((h - 10.0).abs() < 0.02, "h={h}");
+        let f = crate::topwisdom::decode(&got).expect("decode");
+        assert!(f.body.iter().any(|&b| b == op::MOVE_FULL));
     }
 
     #[test]

@@ -241,7 +241,7 @@ pub async fn topwisdom_cmd7(
     Ok(hex_preview(&rx))
 }
 
-/// Offline `.out` build (same scaffold as Start/Job). No serial I/O — for Save / panel USB.
+/// Offline path `.out` (N layers). No serial I/O — Save / panel USB. Not Start.
 #[tauri::command]
 pub fn topwisdom_build_out(lines: Vec<String>, filename: Option<String>) -> Result<Vec<u8>, String> {
     let name = filename.as_deref().unwrap_or("KIZAMU");

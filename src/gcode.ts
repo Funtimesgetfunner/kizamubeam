@@ -3306,6 +3306,7 @@ export function gcodeLines(mv: Moves, d: Device, est: Estimate, airList: number[
   const subAt = (i: number) => (mv.sub && i < mv.sub.length ? mv.sub[i] : -1);
   let bodyStarted = false;
   let lastGroup = '';
+  let lastTwLayer = '';
   for (let i = 0; i < mv.n; i++) {
     const x = mv.x[i],
       y = mv.y[i];
@@ -3367,6 +3368,15 @@ export function gcodeLines(mv: Moves, d: Device, est: Estimate, airList: number[
       if (key !== lastGroup) {
         lastGroup = key;
         lines.push(`${META_PREFIX} layer ${mv.layer[i]} sub ${subAt(i)}`);
+        times.push(i ? est.t[i - 1] : 0);
+        origins.push('meta');
+      }
+    }
+    if (d.fw === 'topwisdom' && mv.layer[i] >= 0) {
+      const key = `${mv.layer[i]}:${subAt(i)}`;
+      if (key !== lastTwLayer) {
+        lastTwLayer = key;
+        lines.push(`;KB_TW_LAYER=${mv.layer[i]} sub=${subAt(i)}`);
         times.push(i ? est.t[i - 1] : 0);
         origins.push('meta');
       }
@@ -3451,8 +3461,8 @@ export async function prepareGCode(
     return { id: null, lines: null, ruida: bytes, count: 1, times: new Float64Array([est.total]), total: est.total };
   }
   const header = gcodeHeader(job, d, est, name);
-  // TopWisdom Start/Save need G-code lines in JS so Rust can reskin a centred `.out`
-  // (native prepare only returns an opaque id — fine for GRBL streaming, not for .out).
+  // TopWisdom Save/upload needs G-code lines in JS (`;KB_TW_LAYER=`) so Rust can
+  // emit N path layers. Native prepare only returns an opaque id — not enough for `.out`.
   if (hasNative() && d.fw !== 'topwisdom') {
     try {
       const { mv, t } = rotaryMoves(job.moves, d, job.bounds, est.t);
