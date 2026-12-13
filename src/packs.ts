@@ -174,6 +174,12 @@ export function sanitizeDevice(raw: unknown, where: string): PresetEntry {
   if (r.airCmd === 'M7' || r.airCmd === 'M8') p.airCmd = r.airCmd;
   if (r.limitSwitches === 'yes' || r.limitSwitches === 'no' || r.limitSwitches === 'unknown') p.limitSwitches = r.limitSwitches;
   if (typeof r.homeOnConnect === 'boolean') p.homeOnConnect = r.homeOnConnect;
+  if (typeof r.dtr === 'boolean') p.dtr = r.dtr;
+  if (typeof r.uploadName === 'string') {
+    const stem = r.uploadName.replace(/\.out$/i, '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
+    if (stem) p.uploadName = stem;
+  }
+  if (typeof r.uploadIncrement === 'boolean') p.uploadIncrement = r.uploadIncrement;
   const frameSpeed = numIn(r.frameSpeed, 10, 200_000);
   if (frameSpeed !== undefined) p.frameSpeed = frameSpeed;
   if (isLoopbackHost(r.host)) p.host = r.host.trim();

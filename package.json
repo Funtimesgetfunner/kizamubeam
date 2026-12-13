@@ -173,5 +173,8 @@
     "utif": "^3.1.0"
   },
   "private": true,
-  "type": "module"
+  "type": "module",
+  "allowScripts": {
+    "esbuild@0.21.5": true
+  }
 }

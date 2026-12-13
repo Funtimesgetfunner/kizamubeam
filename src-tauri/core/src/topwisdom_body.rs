@@ -1,0 +1,1136 @@
+//! TL-410C body encoder — record structures.
+//!
+//! Derived from the decompiled `SendData.dll`:
+//!   `FUN_1800072e0`  absolute move (`0x80`), 35-bit pair
+//!   `FUN_180007950`  compact move forms (`0x81`/`0x82`/`0x83`) + `0xc1`/`0xc2`
+//!   `FUN_180007470`  bounding box (`0xe3 0x08`) as four 35-bit values
+//!   `FUN_180007400`  speed (`0xc5`)
+//!
+//! and confirmed against a real file exported by AutoLaser 3.5.4
+//! (`tests/fixtures/topwisdom/rectangle.out`).
+//!
+//! # Coordinate representation
+//!
+//! Millimetres multiplied by 1000, rounded away from zero, emitted as 35-bit
+//! values in five 7-bit digits (most significant first). Clamped to
+//! +/-100000 mm, matching the `100000000.0` constants in `FUN_180007470`.
+//!
+//! # Record forms
+//!
+//! | Form | Size | Layout |
+//! |---|---|---|
+//! | parameter | 4 | `op id vhi vlo` — value is 14 bits |
+//! | feed | 7 | `c5 sub v[5]` — value is 35 bits |
+//! | offset (`a0`) | 6 | `a0 v[5]` — value is 35 bits |
+
+/// Coordinates are clamped to this magnitude, in millimetres.
+pub const COORD_LIMIT_MM: f64 = 100_000.0;
+
+/// Convert millimetres to the on-wire integer (mm × 1000), rounding away from
+/// zero as the vendor encoder does.
+pub fn mm_to_units(mm: f64) -> i64 {
+    let clamped = mm.clamp(-COORD_LIMIT_MM, COORD_LIMIT_MM);
+    if clamped < 0.0 {
+        (clamped * 1000.0 - 0.5) as i64
+    } else {
+        (clamped * 1000.0 + 0.5) as i64
+    }
+}
+
+/// Encode a value as five 7-bit digits, most significant first (35-bit field).
+pub fn encode_5x7(value: i64) -> [u8; 5] {
+    let v = value as i32; // the vendor code truncates to int
+    [
+        ((v >> 28) & 0x7F) as u8,
+        ((v >> 21) & 0x7F) as u8,
+        ((v >> 14) & 0x7F) as u8,
+        ((v >> 7) & 0x7F) as u8,
+        (v & 0x7F) as u8,
+    ]
+}
+
+/// Decode five 7-bit digits back into a signed value.
+pub fn decode_5x7(b: &[u8]) -> Option<i64> {
+    if b.len() < 5 {
+        return None;
+    }
+    let mut v: u32 = 0;
+    for &x in &b[..5] {
+        v = (v << 7) | (x & 0x7F) as u32;
+    }
+    // sign-extend from bit 34
+    let signed = ((v << 1) as i32) >> 1;
+    Some(signed as i64)
+}
+
+/// Encode a value as two 7-bit digits (14-bit field).
+pub fn encode_2x7(value: i64) -> [u8; 2] {
+    let v = value as i32;
+    [((v >> 7) & 0x7F) as u8, (v & 0x7F) as u8]
+}
+
+/// Decode two 7-bit digits as a signed 14-bit value.
+pub fn decode_2x7(b: &[u8]) -> Option<i64> {
+    if b.len() < 2 {
+        return None;
+    }
+    let v = (((b[0] & 0x7F) as i32) << 7) | ((b[1] & 0x7F) as i32);
+    let signed = (v << 18) >> 18;
+    Some(signed as i64)
+}
+
+/// Opcodes, with the role each plays in the record stream.
+pub mod op {
+    /// Absolute move, both axes as 35-bit fields.
+    pub const MOVE_FULL: u8 = 0x80;
+    /// Absolute move, both axes as 14-bit fields.
+    pub const MOVE_XY_SHORT: u8 = 0x81;
+    /// Absolute move, X only (14-bit).
+    pub const MOVE_X_SHORT: u8 = 0x82;
+    /// Absolute move, Y only (14-bit).
+    pub const MOVE_Y_SHORT: u8 = 0x83;
+    /// Flagged offset record, 35-bit value. Also `0x80 | 0x40`.
+    pub const OFFSET: u8 = 0xa0;
+    /// Flag bit; a flagged move shares `0xc0` with a parameter record.
+    pub const FLAG_BIT: u8 = 0x40;
+    /// Parameter record family — 4 bytes: `op id vhi vlo`.
+    pub const PARAM: u8 = 0xc0;
+    /// Power, 14-bit scale (full scale `0x3fff`).
+    pub const POWER: u8 = 0xc1;
+    /// Secondary power.
+    pub const POWER2: u8 = 0xc2;
+    /// Flag / enable parameter.
+    pub const FLAG_PARAM: u8 = 0xc3;
+    /// Feed record — 7 bytes: `c5 sub v[5]`.
+    pub const FEED: u8 = 0xc5;
+    /// Indexed machine parameter — 3 bytes: `e0 id lo`.
+    pub const E_PARAM: u8 = 0xe0;
+    /// Section marker — 2 bytes.
+    pub const MARKER: u8 = 0xe2;
+    /// Configuration block with a sub-opcode.
+    pub const CONFIG: u8 = 0xe3;
+    /// Axis extent sub-record under `CONFIG`.
+    pub const CONFIG_AXIS: u8 = 0x01;
+    /// Axis selector for the extent record.
+    pub const AXIS_X: u8 = 0x00;
+    /// Axis selector for the extent record.
+    pub const AXIS_Y: u8 = 0x01;
+}
+
+/// Build a 9-byte axis-extent record: `e3 01 axis 02 value[5]`.
+///
+/// This is where drawing geometry lives — see `FORMAT-out.md` section 4D.
+/// Values use the calibrated 2000 units/mm scale (see `EXTENT_UNITS_PER_MM`).
+pub fn axis_extent(axis: u8, mm: f64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(op::CONFIG);
+    out.push(op::CONFIG_AXIS);
+    out.push(axis);
+    out.push(0x02);
+    out.extend_from_slice(&encode_5x7(mm_to_extent_units(mm)));
+    out
+}
+
+/// One axis extent read back from a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxisExtent {
+    /// `AXIS_X` or `AXIS_Y`.
+    pub axis: u8,
+    /// Value in wire units (mm x 1000).
+    pub units: i64,
+}
+
+/// Wire-unit meaning for the axis-extent records.
+///
+/// The records hold `+v` and `-v`, where `v = width_mm * 1000`. Calibrated on a
+/// square drawn at exactly 69 mm: its records run `-69000 .. +69000`, and
+/// `69000 / 69 = 1000`.
+///
+/// The two readings below produce identical bytes, which is why this is easy to
+/// get backwards:
+///
+/// | Reading | v | span | Result |
+/// |---|---|---|---|
+/// | v is the width, 1000/mm | 69000 | - | 69 mm |
+/// | v is a corner offset, 2000/mm | 69000 | 138000 | 69 mm |
+///
+/// So `v / 1000` is the **width**, and `v / 2000` is the **half-width** (corner
+/// offset from centre). This matches `mm_to_units` (1000/mm) used by the move
+/// encoders, so no separate scale is needed.
+pub const EXTENT_UNITS_PER_MM: i64 = 1000;
+
+/// Convert an extent value (wire units) to the drawn dimension in millimetres.
+pub fn extent_units_to_mm(units: i64) -> f64 {
+    units as f64 / EXTENT_UNITS_PER_MM as f64
+}
+
+/// Convert a drawn dimension in millimetres to extent wire units.
+pub fn mm_to_extent_units(mm: f64) -> i64 {
+    let v = mm * EXTENT_UNITS_PER_MM as f64;
+    if v < 0.0 {
+        (v - 0.5) as i64
+    } else {
+        (v + 0.5) as i64
+    }
+}
+
+impl AxisExtent {
+    /// The drawn dimension in millimetres.
+    ///
+    /// For a 69 mm square this returns 69.0, matching what AutoLaser displays.
+    pub fn mm(&self) -> f64 {
+        extent_units_to_mm(self.units)
+    }
+
+    /// The corner offset from centre, in millimetres (half of `mm()`).
+    pub fn half_mm(&self) -> f64 {
+        self.mm() / 2.0
+    }
+}
+
+/// Scan a file body for axis-extent records.
+///
+/// This is a best-effort walk: the body is not fully delimited yet, so records
+/// are found by scanning rather than by strict sequential parsing.
+pub fn find_axis_extents(body: &[u8]) -> Vec<AxisExtent> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 9 <= body.len() {
+        if body[i] == op::CONFIG && body[i + 1] == op::CONFIG_AXIS {
+            if let Some(v) = decode_5x7(&body[i + 4..i + 9]) {
+                out.push(AxisExtent { axis: body[i + 2], units: v });
+            }
+            i += 9;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Error from scaffold reskin helpers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScaffoldError {
+    /// Body shorter than the four leading `e3 01` extent records.
+    TooShort,
+    /// Leading extents are not a ±symmetric square (X abs ≠ Y abs).
+    NotSquareScaffold,
+    /// Leading extents missing ±X/±Y pair.
+    BadExtents,
+}
+
+impl std::fmt::Display for ScaffoldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScaffoldError::TooShort => write!(f, "scaffold body too short for e3 01 extents"),
+            ScaffoldError::NotSquareScaffold => {
+                write!(f, "scaffold leading extents are not a ±symmetric square")
+            }
+            ScaffoldError::BadExtents => {
+                write!(f, "scaffold leading extents are not a ±X/±Y pair")
+            }
+        }
+    }
+}
+
+/// On-disk AutoLaser rectangle fixture (XOR'd) — preferred job scaffold (distinct X/Y).
+pub const EMBEDDED_RECTANGLE_OUT: &[u8] =
+    include_bytes!("../tests/fixtures/topwisdom/rectangle.out");
+
+/// On-disk AutoLaser 69 mm square fixture (XOR'd).
+pub const EMBEDDED_SQUARE69_OUT: &[u8] =
+    include_bytes!("../tests/fixtures/topwisdom/square69.out");
+
+/// Rebuild a panel-ready centred square from a known AutoLaser body scaffold.
+///
+/// Live panel preview ignores our minimal `e3 08` + one-sided `e3 01` + `0x81`
+/// move files (SMOKE blank). Real AutoLaser drawings start with four ±`e3 01`
+/// extents, then a large `e3`/`e0`/`c5`/`c0`/`a0` config block — no path moves
+/// required for the preview. This clones that scaffold and rewrites every copy
+/// of the old ±extent 5-byte fields to the new size.
+///
+/// `size_mm` is the full drawn width (= height). Use a square fixture such as
+/// `square69.out` as `scaffold_body`.
+pub fn reskin_square_scaffold(scaffold_body: &[u8], size_mm: f64) -> Result<Vec<u8>, ScaffoldError> {
+    if scaffold_body.len() < 36 {
+        return Err(ScaffoldError::TooShort);
+    }
+    let extents = find_axis_extents(&scaffold_body[..36]);
+    if extents.len() < 4 {
+        return Err(ScaffoldError::TooShort);
+    }
+    let x_abs = extents
+        .iter()
+        .find(|e| e.axis == op::AXIS_X)
+        .map(|e| e.units.unsigned_abs());
+    let y_abs = extents
+        .iter()
+        .find(|e| e.axis == op::AXIS_Y)
+        .map(|e| e.units.unsigned_abs());
+    match (x_abs, y_abs) {
+        (Some(x), Some(y)) if x == y && x > 0 => {}
+        _ => return Err(ScaffoldError::NotSquareScaffold),
+    }
+    reskin_rect_scaffold(scaffold_body, size_mm, size_mm)
+}
+
+/// Rebuild a panel-ready centred rectangle from an AutoLaser body scaffold.
+///
+/// Prefer [`EMBEDDED_RECTANGLE_OUT`] (distinct X/Y extent blobs). Rewrites the
+/// four leading ±`e3 01` records, then every remaining copy of the old ±extent
+/// 5-byte fields (a0 / e0 duplicates).
+pub fn reskin_rect_scaffold(
+    scaffold_body: &[u8],
+    width_mm: f64,
+    height_mm: f64,
+) -> Result<Vec<u8>, ScaffoldError> {
+    if scaffold_body.len() < 36 {
+        return Err(ScaffoldError::TooShort);
+    }
+    let head = &scaffold_body[..36];
+    let extents = find_axis_extents(head);
+    if extents.len() < 4 {
+        return Err(ScaffoldError::TooShort);
+    }
+    let mut old_x: Option<u64> = None;
+    let mut old_y: Option<u64> = None;
+    for e in extents.iter().take(4) {
+        let abs = e.units.unsigned_abs();
+        if abs == 0 {
+            return Err(ScaffoldError::BadExtents);
+        }
+        match e.axis {
+            op::AXIS_X => {
+                if let Some(v) = old_x {
+                    if v != abs {
+                        return Err(ScaffoldError::BadExtents);
+                    }
+                } else {
+                    old_x = Some(abs);
+                }
+            }
+            op::AXIS_Y => {
+                if let Some(v) = old_y {
+                    if v != abs {
+                        return Err(ScaffoldError::BadExtents);
+                    }
+                } else {
+                    old_y = Some(abs);
+                }
+            }
+            _ => return Err(ScaffoldError::BadExtents),
+        }
+    }
+    let (old_x, old_y) = match (old_x, old_y) {
+        (Some(x), Some(y)) => (x as i64, y as i64),
+        _ => return Err(ScaffoldError::BadExtents),
+    };
+
+    let new_x = mm_to_extent_units(width_mm).unsigned_abs() as i64;
+    let new_y = mm_to_extent_units(height_mm).unsigned_abs() as i64;
+    let mut out = scaffold_body.to_vec();
+
+    // Leading four records: +X +Y -X -Y (AutoLaser order).
+    patch_extent_record(&mut out, 0, op::AXIS_X, new_x)?;
+    patch_extent_record(&mut out, 9, op::AXIS_Y, new_y)?;
+    patch_extent_record(&mut out, 18, op::AXIS_X, -new_x)?;
+    patch_extent_record(&mut out, 27, op::AXIS_Y, -new_y)?;
+
+    // Remaining body: replace old ±extent blobs (a0 / duplicated geometry).
+    // When old_x == old_y, one replace covers both axes — fine if new_x == new_y;
+    // if new sizes differ, prefer a rectangle scaffold (old_x != old_y).
+    if old_x == old_y && new_x != new_y {
+        return Err(ScaffoldError::BadExtents);
+    }
+    if old_x == old_y {
+        replace_5byte_blob(&mut out[36..], &encode_5x7(old_x), &encode_5x7(new_x));
+        replace_5byte_blob(&mut out[36..], &encode_5x7(-old_x), &encode_5x7(-new_x));
+    } else {
+        replace_5byte_blob(&mut out[36..], &encode_5x7(old_x), &encode_5x7(new_x));
+        replace_5byte_blob(&mut out[36..], &encode_5x7(-old_x), &encode_5x7(-new_x));
+        replace_5byte_blob(&mut out[36..], &encode_5x7(old_y), &encode_5x7(new_y));
+        replace_5byte_blob(&mut out[36..], &encode_5x7(-old_y), &encode_5x7(-new_y));
+    }
+    Ok(out)
+}
+
+fn patch_extent_record(
+    body: &mut [u8],
+    at: usize,
+    axis: u8,
+    units: i64,
+) -> Result<(), ScaffoldError> {
+    if at + 9 > body.len() {
+        return Err(ScaffoldError::TooShort);
+    }
+    if body[at] != op::CONFIG || body[at + 1] != op::CONFIG_AXIS || body[at + 2] != axis {
+        return Err(ScaffoldError::BadExtents);
+    }
+    body[at + 4..at + 9].copy_from_slice(&encode_5x7(units));
+    Ok(())
+}
+
+fn replace_5byte_blob(haystack: &mut [u8], from: &[u8; 5], to: &[u8; 5]) {
+    let mut i = 0;
+    while i + 5 <= haystack.len() {
+        if &haystack[i..i + 5] == from.as_slice() {
+            haystack[i..i + 5].copy_from_slice(to);
+            i += 5;
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Zero cut-power `c0` table entries known to carry ~20 % scale in AutoLaser exports.
+///
+/// Ids `1`, `2`, `0x15`..=`0x18` read `3276` (~20 % of `0x3FFF`) in the fixtures.
+/// Leaves structural params (e.g. id `4`) untouched. Also zeros both `c5` feed
+/// values so panel Speed/Power default safe until the job path learns real feeds.
+pub fn sanitize_scaffold_cut_params(body: &mut [u8]) {
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] == op::PARAM && i + 4 <= body.len() {
+            let id = body[i + 1];
+            if matches!(id, 0x01 | 0x02 | 0x15 | 0x16 | 0x17 | 0x18) {
+                body[i + 2] = 0;
+                body[i + 3] = 0;
+            }
+            i += 4;
+            continue;
+        }
+        if body[i] == op::FEED && i + 7 <= body.len() {
+            body[i + 2..i + 7].copy_from_slice(&encode_5x7(0));
+            i += 7;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// Optional cut params after [`sanitize_scaffold_cut_params`].
+///
+/// Default job path keeps these at zero (safe). Pass non-zero only when the
+/// caller intentionally maps layer S/F into the scaffold `c0`/`c5` slots.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScaffoldCutParams {
+    /// 14-bit power written into `c0` ids 1/2/0x15..=0x18 (0 = off).
+    /// Non-zero values match AutoLaser scale; **untested with tube on** (no chiller).
+    pub power_14bit: i64,
+    /// `c5` sub=2 value (0 = idle-ish / unset).
+    pub feed_sub2: i64,
+    /// `c5` sub=4 value (fixtures use 100000 ≈ 100 mm scale).
+    pub feed_sub4: i64,
+}
+
+/// Write cut params into existing `c0`/`c5` slots (structure must already exist).
+pub fn apply_scaffold_cut_params(body: &mut [u8], cut: ScaffoldCutParams) {
+    let pow = encode_2x7(cut.power_14bit.clamp(0, 0x3FFF));
+    let f2 = encode_5x7(cut.feed_sub2);
+    let f4 = encode_5x7(cut.feed_sub4);
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] == op::PARAM && i + 4 <= body.len() {
+            let id = body[i + 1];
+            if matches!(id, 0x01 | 0x02 | 0x15 | 0x16 | 0x17 | 0x18) {
+                body[i + 2..i + 4].copy_from_slice(&pow);
+            }
+            i += 4;
+            continue;
+        }
+        if body[i] == op::FEED && i + 7 <= body.len() {
+            let sub = body[i + 1];
+            if sub == 0x02 {
+                body[i + 2..i + 7].copy_from_slice(&f2);
+            } else if sub == 0x04 {
+                body[i + 2..i + 7].copy_from_slice(&f4);
+            }
+            i += 7;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// Insert absolute path moves just before the body `e2 02` section end (if present).
+///
+/// **Not used by the default job path.** Live panel Range on scaffold SMOKE
+/// (extents-only, matching AutoLaser fixtures) is validated; fixture `.out`
+/// bodies do not carry `0x80`–`0x83` polylines (bytes that look like those
+/// opcodes sit inside `c0`/padding). Keep this helper for experiments only.
+pub fn insert_path_moves_before_section_end(body: &mut Vec<u8>, pts_mm: &[(f64, f64)]) {
+    if pts_mm.is_empty() {
+        return;
+    }
+    let mut path = Vec::new();
+    for &(x, y) in pts_mm {
+        path.extend(absolute_move(x, y, false));
+    }
+    if let Some(at) = body.windows(2).position(|w| w == [op::MARKER, 0x02]) {
+        body.splice(at..at, path);
+    } else {
+        body.extend(path);
+    }
+}
+
+/// Build an on-disk (XOR'd) centred job from the embedded AutoLaser rectangle scaffold.
+///
+/// Geometry = ±extents for `width_mm` × `height_mm` (panel Range / preview —
+/// live-validated on TL-410C with scaffold SMOKE). Power/feed start at zero;
+/// optional [`ScaffoldCutParams`] overlay layer S/F. No path-move injection
+/// (fixtures + Range use extents only).
+pub fn build_centred_job_out(
+    filename: &str,
+    width_mm: f64,
+    height_mm: f64,
+) -> Result<Vec<u8>, String> {
+    build_centred_job_out_ex(filename, width_mm, height_mm, ScaffoldCutParams::default())
+}
+
+/// Like [`build_centred_job_out`] with explicit cut-param overlay.
+pub fn build_centred_job_out_ex(
+    filename: &str,
+    width_mm: f64,
+    height_mm: f64,
+    cut: ScaffoldCutParams,
+) -> Result<Vec<u8>, String> {
+    let name = crate::topwisdom::sanitize_out_filename(filename);
+    let w = width_mm.abs().max(1.0);
+    let h = height_mm.abs().max(1.0);
+    let fixture = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).map_err(|e| e.to_string())?;
+    let mut body = reskin_rect_scaffold(&fixture.body, w, h).map_err(|e| e.to_string())?;
+    sanitize_scaffold_cut_params(&mut body);
+    if cut.power_14bit != 0 || cut.feed_sub2 != 0 || cut.feed_sub4 != 0 {
+        apply_scaffold_cut_params(&mut body, cut);
+    }
+    let file = crate::topwisdom::OutFile::new(&name, body);
+    file.to_bytes().map_err(|e| e.to_string())
+}
+
+/// Build an absolute move, choosing the most compact form the vendor encoder uses.
+///
+/// `flag` sets the `0x40` bit.
+pub fn absolute_move(x_mm: f64, y_mm: f64, flag: bool) -> Vec<u8> {
+    let x = mm_to_units(x_mm);
+    let y = mm_to_units(y_mm);
+    let mut out = Vec::with_capacity(11);
+    let base = if flag { op::MOVE_FULL | op::FLAG_BIT } else { op::MOVE_FULL };
+
+    let short_ok = x.unsigned_abs() < 0x2000 && y.unsigned_abs() < 0x2000;
+    if short_ok {
+        if y == 0 {
+            out.push(base | 2);
+            out.extend_from_slice(&encode_2x7(x));
+        } else if x == 0 {
+            out.push(base | 3);
+            out.extend_from_slice(&encode_2x7(y));
+        } else {
+            out.push(base | 1);
+            out.extend_from_slice(&encode_2x7(x));
+            out.extend_from_slice(&encode_2x7(y));
+        }
+    } else {
+        out.push(base);
+        out.extend_from_slice(&encode_5x7(x));
+        out.extend_from_slice(&encode_5x7(y));
+    }
+    out
+}
+
+/// Build a 4-byte parameter record.
+pub fn parameter(opcode: u8, id: u8, value: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4);
+    out.push(opcode);
+    out.push(id);
+    out.extend_from_slice(&encode_2x7(value));
+    out
+}
+
+/// Build a 7-byte feed record.
+pub fn feed(sub: u8, value: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(7);
+    out.push(op::FEED);
+    out.push(sub);
+    out.extend_from_slice(&encode_5x7(value));
+    out
+}
+
+/// Build a 6-byte offset record.
+pub fn offset(value: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6);
+    out.push(op::OFFSET);
+    out.extend_from_slice(&encode_5x7(value));
+    out
+}
+
+/// Build a bounding-box record (`0xe3 0x08` + min/max X/Y as 35-bit fields).
+pub fn bounding_box(x0_mm: f64, y0_mm: f64, x1_mm: f64, y1_mm: f64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0x16);
+    out.push(op::CONFIG);
+    out.push(8);
+    out.extend_from_slice(&encode_5x7(mm_to_units(x0_mm)));
+    out.extend_from_slice(&encode_5x7(mm_to_units(y0_mm)));
+    out.extend_from_slice(&encode_5x7(mm_to_units(x1_mm)));
+    out.extend_from_slice(&encode_5x7(mm_to_units(y1_mm)));
+    out
+}
+
+/// Convert 0..=1000 permille to the 14-bit power scale used by `0xc1`.
+pub fn per_mille_to_14bit(permille: u32) -> u32 {
+    let p = permille.min(1000) as u64;
+    let v = (p * 0x3FFF + 500) / 1000;
+    v.min(0x3FFF) as u32
+}
+
+/// Filename + drawn width/height (mm) from an on-disk `.out` (import / inspect).
+///
+/// Width/height are `abs(e3 01)` extents / 1000 — same as AutoLaser Range size.
+pub fn inspect_out_file(bytes: &[u8]) -> Result<(String, f64, f64), String> {
+    let f = crate::topwisdom::decode(bytes).map_err(|e| e.to_string())?;
+    let extents = find_axis_extents(&f.body);
+    let mut max_x = 0u64;
+    let mut max_y = 0u64;
+    for e in extents {
+        let abs = e.units.unsigned_abs();
+        match e.axis {
+            op::AXIS_X => max_x = max_x.max(abs),
+            op::AXIS_Y => max_y = max_y.max(abs),
+            _ => {}
+        }
+    }
+    if max_x == 0 || max_y == 0 {
+        return Err("no e3 01 extents".into());
+    }
+    Ok((
+        f.filename(),
+        extent_units_to_mm(max_x as i64).abs(),
+        extent_units_to_mm(max_y as i64).abs(),
+    ))
+}
+
+/// Build a panel-ready XOR `.out` from G-code lines (same path as KizamuBeam Start).
+///
+/// Optional `;KB_OUT=<name>` sets the filename stem; otherwise `default_name`.
+/// Extents via [`gcode_scaffold_extents_mm`]; S/F overlay scaffold cut slots.
+pub fn build_out_from_gcode_lines(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
+    let mut filename = default_name.to_string();
+    for raw in lines {
+        if let Some(name) = raw.trim().strip_prefix(";KB_OUT=") {
+            filename = name.trim().to_string();
+            break;
+        }
+    }
+    let (width, height, max_s, max_f) =
+        gcode_scaffold_extents_mm(lines).ok_or_else(|| "keine Bewegungspunkte".to_string())?;
+    let mut cut = ScaffoldCutParams::default();
+    if max_s > 0.0 {
+        let permille = (max_s.clamp(0.0, 100.0) * 10.0) as u32;
+        cut.power_14bit = per_mille_to_14bit(permille) as i64;
+    }
+    if max_f > 0.0 {
+        // mm/min → vendor µm-ish; sub4 loosely mirrors the 100000≈100mm fixture scale.
+        let feed = ((max_f / 60.0) * 1000.0 + 0.5) as i64;
+        cut.feed_sub2 = feed.max(0);
+        cut.feed_sub4 = feed.saturating_mul(50).max(0);
+    }
+    build_centred_job_out_ex(&filename, width, height, cut)
+}
+
+/// Width/height (mm) for a centred scaffold from G-code move points.
+///
+/// Prefers modal **S>0** moves so GRBL finish/return-to-origin lead-outs do not
+/// inflate extents. When every move is S0 (dry geometry), falls back to all G0/G1.
+/// Also returns max S / max F seen (for cut overlay).
+pub fn gcode_scaffold_extents_mm(lines: &[String]) -> Option<(f64, f64, f64, f64)> {
+    #[derive(Default)]
+    struct Bounds {
+        min_x: f64,
+        min_y: f64,
+        max_x: f64,
+        max_y: f64,
+        any: bool,
+    }
+    impl Bounds {
+        fn include(&mut self, x: f64, y: f64) {
+            if !self.any {
+                self.min_x = x;
+                self.max_x = x;
+                self.min_y = y;
+                self.max_y = y;
+                self.any = true;
+            } else {
+                self.min_x = self.min_x.min(x);
+                self.max_x = self.max_x.max(x);
+                self.min_y = self.min_y.min(y);
+                self.max_y = self.max_y.max(y);
+            }
+        }
+        fn size(&self) -> (f64, f64) {
+            (
+                (self.max_x - self.min_x).abs().max(1.0),
+                (self.max_y - self.min_y).abs().max(1.0),
+            )
+        }
+    }
+
+    let mut cx = 0.0f64;
+    let mut cy = 0.0f64;
+    let mut s = 0.0f64;
+    let mut all = Bounds::default();
+    let mut burn = Bounds::default();
+    let mut max_s = 0.0f64;
+    let mut max_f = 0.0f64;
+
+    for raw in lines {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with(';') {
+            continue;
+        }
+        let mut is_move = false;
+        for tok in l.split_whitespace() {
+            if tok == "G0" || tok == "G1" {
+                is_move = true;
+            } else if let Some(v) = tok.strip_prefix('X').and_then(|t| t.parse().ok()) {
+                cx = v;
+                is_move = true;
+            } else if let Some(v) = tok.strip_prefix('Y').and_then(|t| t.parse().ok()) {
+                cy = v;
+                is_move = true;
+            } else if let Some(v) = tok.strip_prefix('S').and_then(|t| t.parse().ok()) {
+                s = v;
+                max_s = max_s.max(v);
+            } else if let Some(v) = tok.strip_prefix('F').and_then(|t| t.parse().ok()) {
+                max_f = max_f.max(v);
+            }
+        }
+        if is_move {
+            all.include(cx, cy);
+            if s > 0.0 {
+                burn.include(cx, cy);
+            }
+        }
+    }
+    let box_ = if burn.any { &burn } else { &all };
+    if !box_.any {
+        return None;
+    }
+    let (w, h) = box_.size();
+    Some((w, h, max_s, max_f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mm_matches_vendor_rounding() {
+        assert_eq!(mm_to_units(10.0), 10_000);
+        assert_eq!(mm_to_units(-10.0), -10_000);
+        assert_eq!(mm_to_units(0.5), 500);
+        // rounds away from zero, not toward even
+        assert_eq!(mm_to_units(0.0004), 0);
+        assert_eq!(mm_to_units(1.2345), 1235);
+        assert_eq!(mm_to_units(-1.2345), -1235);
+    }
+
+    #[test]
+    fn mm_is_clamped_to_the_vendor_limit() {
+        assert_eq!(mm_to_units(1e9), 100_000_000);
+        assert_eq!(mm_to_units(-1e9), -100_000_000);
+    }
+
+    #[test]
+    fn five_by_seven_round_trips() {
+        for v in [0i64, 1, -1, 127, -127, 10_000, -10_000, 100_000_000, -100_000_000] {
+            let enc = encode_5x7(v);
+            assert_eq!(decode_5x7(&enc), Some(v), "value {v}");
+        }
+    }
+
+    #[test]
+    fn two_by_seven_round_trips() {
+        for v in [0i64, 1, -1, 63, -63, 1000, -1000, 8191, -8191] {
+            let enc = encode_2x7(v);
+            assert_eq!(decode_2x7(&enc), Some(v), "value {v}");
+        }
+    }
+
+    #[test]
+    fn absolute_move_uses_short_form_when_it_fits() {
+        // 10mm = 10000 units, above the 14-bit window (8191), so full form
+        let m = absolute_move(10.0, 20.0, false);
+        assert_eq!(m[0], op::MOVE_FULL);
+        assert_eq!(m.len(), 11);
+
+        // 1mm and 2mm are inside the 14-bit window
+        let m = absolute_move(1.0, 2.0, false);
+        assert_eq!(m[0], op::MOVE_XY_SHORT);
+        assert_eq!(m.len(), 5);
+    }
+
+    #[test]
+    fn absolute_move_x_only_and_y_only() {
+        let m = absolute_move(1.0, 0.0, false);
+        assert_eq!(m[0], op::MOVE_X_SHORT);
+        assert_eq!(m.len(), 3);
+
+        let m = absolute_move(0.0, 1.0, false);
+        assert_eq!(m[0], op::MOVE_Y_SHORT);
+        assert_eq!(m.len(), 3);
+    }
+
+    #[test]
+    fn flag_sets_the_0x40_bit() {
+        let m = absolute_move(1.0, 2.0, true);
+        assert_eq!(m[0] & op::FLAG_BIT, op::FLAG_BIT, "flag bit not set");
+        assert_eq!(m[0], 0xC1);
+    }
+
+    #[test]
+    fn parameter_record_matches_the_reference_table() {
+        // From the real file: c0 01 19 4c is param 1 = 3276
+        let p = parameter(op::PARAM, 1, 3276);
+        assert_eq!(p, vec![0xC0, 0x01, 0x19, 0x4C]);
+        assert_eq!(decode_2x7(&p[2..4]), Some(3276));
+    }
+
+    #[test]
+    fn feed_record_matches_the_reference() {
+        // From the real file: c5 04 00 00 06 0d 20 = sub 4, value 100000
+        let f = feed(4, 100_000);
+        assert_eq!(f, vec![0xC5, 0x04, 0x00, 0x00, 0x06, 0x0D, 0x20]);
+        assert_eq!(decode_5x7(&f[2..7]), Some(100_000));
+    }
+
+    #[test]
+    fn offset_record_matches_the_reference() {
+        // From the real file: a0 00 00 0c 7e 35 = 212789
+        let o = offset(212_789);
+        assert_eq!(o, vec![0xA0, 0x00, 0x00, 0x0C, 0x7E, 0x35]);
+    }
+
+    #[test]
+    fn bounding_box_has_the_expected_shape() {
+        let b = bounding_box(0.0, 0.0, 100.0, 50.0);
+        assert_eq!(b[0], op::CONFIG);
+        assert_eq!(b[1], 8);
+        assert_eq!(b.len(), 2 + 4 * 5);
+        assert_eq!(decode_5x7(&b[2..7]), Some(0));
+        assert_eq!(decode_5x7(&b[7..12]), Some(0));
+        assert_eq!(decode_5x7(&b[12..17]), Some(100_000));
+        assert_eq!(decode_5x7(&b[17..22]), Some(50_000));
+    }
+
+    #[test]
+    fn power_scales_to_14_bits() {
+        assert_eq!(per_mille_to_14bit(0), 0);
+        assert_eq!(per_mille_to_14bit(1000), 0x3FFF);
+        assert_eq!(per_mille_to_14bit(500), 0x2000);
+        assert_eq!(per_mille_to_14bit(5000), 0x3FFF);
+    }
+
+    #[test]
+    fn axis_extent_matches_the_reference_bytes() {
+        // From the real file: e3 01 00 02 00 00 0c 7e 35 = X +212.789 mm
+        let e = axis_extent(op::AXIS_X, 212.789);
+        assert_eq!(e, vec![0xE3, 0x01, 0x00, 0x02, 0x00, 0x00, 0x0C, 0x7E, 0x35]);
+
+        // and the negative one: e3 01 00 02 7f 7f 73 01 4b
+        let e = axis_extent(op::AXIS_X, -212.789);
+        assert_eq!(e, vec![0xE3, 0x01, 0x00, 0x02, 0x7F, 0x7F, 0x73, 0x01, 0x4B]);
+
+        // Y max: e3 01 01 02 00 00 07 2b 77
+        let e = axis_extent(op::AXIS_Y, 120.311);
+        assert_eq!(e, vec![0xE3, 0x01, 0x01, 0x02, 0x00, 0x00, 0x07, 0x2B, 0x77]);
+    }
+
+    /// The decisive scale calibration.
+    ///
+    /// A square known to be exactly 69 x 69 mm was drawn in AutoLaser and
+    /// exported. Its `e3 01` records carry ±69000 units. Interpreting units as
+    /// mm x 1000 gives 69.000 mm on both axes, which matches the drawn size
+    /// exactly. A mm x 2000 reading would give 34.5 mm and is refuted.
+    #[test]
+    fn coordinate_scale_is_mm_times_1000() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/topwisdom/square69.out"
+        );
+        let data = std::fs::read(p).expect("fixture missing");
+        let f = crate::topwisdom::decode(&data).expect("decode failed");
+        let extents = find_axis_extents(&f.body);
+
+        assert_eq!(extents.len(), 4, "expected four axis records");
+
+        for e in &extents {
+            assert_eq!(
+                e.units.unsigned_abs(),
+                69_000,
+                "expected 69000 units for a 69 mm square, got {}",
+                e.units
+            );
+            assert!(
+                (e.mm().abs() - 69.0).abs() < 0.001,
+                "mm interpretation wrong: {}",
+                e.mm()
+            );
+        }
+
+        let xs: Vec<i64> = extents.iter().filter(|e| e.axis == op::AXIS_X).map(|e| e.units).collect();
+        let ys: Vec<i64> = extents.iter().filter(|e| e.axis == op::AXIS_Y).map(|e| e.units).collect();
+        let x_span = (xs[0] - xs[1]).abs();
+        let y_span = (ys[0] - ys[1]).abs();
+        assert_eq!(x_span, 138_000, "X span should be 2 x 69 mm");
+        assert_eq!(y_span, 138_000, "Y span should be 2 x 69 mm");
+    }
+
+    /// Geometry records carry the drawing *size*, and are symmetric about zero.
+    ///
+    /// The calibration square was placed at 20,20 yet its records are +-69, so
+    /// these four records describe extents around a local origin rather than an
+    /// absolute placement on the bed. Absolute position must come from elsewhere
+    /// in the body.
+    #[test]
+    fn geometry_records_are_symmetric_about_zero() {
+        for fixture in ["square69.out", "rectangle.out"] {
+            let p = format!("{}/tests/fixtures/topwisdom/{}", env!("CARGO_MANIFEST_DIR"), fixture);
+            let data = std::fs::read(&p).expect("fixture missing");
+            let f = crate::topwisdom::decode(&data).expect("decode failed");
+            let extents = find_axis_extents(&f.body);
+
+            for axis in [op::AXIS_X, op::AXIS_Y] {
+                let vals: Vec<i64> = extents.iter().filter(|e| e.axis == axis).map(|e| e.units).collect();
+                assert_eq!(vals.len(), 2, "{fixture}: expected two records per axis");
+                assert_eq!(
+                    vals[0], -vals[1],
+                    "{fixture}: axis {axis} not symmetric about zero: {vals:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_is_recovered_from_the_real_file() {
+        // The rectangle fixture. Record values are +-212789 / +-120311, and
+        // `value / 1000` is the drawn dimension: 212.789 x 120.311 mm.
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/topwisdom/rectangle.out"
+        );
+        let data = std::fs::read(p).expect("fixture missing");
+        let f = crate::topwisdom::decode(&data).expect("decode failed");
+        let extents = find_axis_extents(&f.body);
+
+        assert_eq!(extents.len(), 4, "expected four axis-extent records");
+
+        let xv = extents.iter().find(|e| e.axis == op::AXIS_X).expect("X record").units;
+        let yv = extents.iter().find(|e| e.axis == op::AXIS_Y).expect("Y record").units;
+
+        assert_eq!(xv.unsigned_abs(), 212_789, "X record value");
+        assert_eq!(yv.unsigned_abs(), 120_311, "Y record value");
+
+        // v / 1000 is the drawn dimension.
+        assert!((extent_units_to_mm(xv) - 212.789).abs() < 0.001);
+        assert!((extent_units_to_mm(yv) - 120.311).abs() < 0.001);
+
+        // v / 2000 is the corner offset from centre, i.e. half the dimension.
+        assert!((extent_units_to_mm(xv) / 2.0 - 106.3945).abs() < 0.001);
+    }
+
+    #[test]
+    fn reskin_square_scaffold_keeps_config_and_rewrites_extents() {
+        let f = crate::topwisdom::decode(EMBEDDED_SQUARE69_OUT).expect("decode failed");
+        let body = reskin_square_scaffold(&f.body, 10.0).expect("reskin");
+        assert_eq!(body.len(), f.body.len());
+        assert!(body.windows(2).any(|w| w == [0xC5, 0x02]), "feed scaffold kept");
+        assert!(body.windows(2).any(|w| w == [0xC0, 0x01]), "param scaffold kept");
+        assert!(!body.windows(2).any(|w| w == [0xE3, 0x08]), "no e3 08 bbox");
+        let extents = find_axis_extents(&body);
+        assert_eq!(extents.len(), 4);
+        for e in &extents {
+            assert_eq!(e.units.unsigned_abs(), 10_000);
+        }
+    }
+
+    #[test]
+    fn reskin_rect_scaffold_rewrites_distinct_axes() {
+        let f = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("decode");
+        let body = reskin_rect_scaffold(&f.body, 20.0, 10.0).expect("reskin");
+        let extents = find_axis_extents(&body);
+        let xs: Vec<_> = extents
+            .iter()
+            .filter(|e| e.axis == op::AXIS_X)
+            .map(|e| e.units)
+            .collect();
+        let ys: Vec<_> = extents
+            .iter()
+            .filter(|e| e.axis == op::AXIS_Y)
+            .map(|e| e.units)
+            .collect();
+        assert_eq!(xs.iter().map(|v| v.unsigned_abs()).max(), Some(20_000));
+        assert_eq!(ys.iter().map(|v| v.unsigned_abs()).max(), Some(10_000));
+        assert_eq!(xs[0], -xs[1]);
+        assert_eq!(ys[0], -ys[1]);
+    }
+
+    #[test]
+    fn sanitize_zeros_power_and_feed() {
+        let f = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("decode");
+        let mut body = f.body;
+        sanitize_scaffold_cut_params(&mut body);
+        let mut i = 0;
+        while i < body.len() {
+            if body[i] == op::PARAM && i + 4 <= body.len() {
+                let id = body[i + 1];
+                if matches!(id, 0x01 | 0x02 | 0x15 | 0x16 | 0x17 | 0x18) {
+                    assert_eq!(&body[i + 2..i + 4], &[0, 0]);
+                }
+                i += 4;
+                continue;
+            }
+            if body[i] == op::FEED && i + 7 <= body.len() {
+                assert_eq!(decode_5x7(&body[i + 2..i + 7]), Some(0));
+                i += 7;
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    #[test]
+    fn build_centred_job_out_round_trips() {
+        let bytes = build_centred_job_out("KIZAMU", 10.0, 10.0).expect("build");
+        assert_eq!(bytes.len(), EMBEDDED_RECTANGLE_OUT.len());
+        let f = crate::topwisdom::decode(&bytes).expect("decode");
+        assert_eq!(f.filename(), "KIZAMU");
+        let extents = find_axis_extents(&f.body);
+        assert!(extents.iter().all(|e| e.units.unsigned_abs() == 10_000));
+    }
+
+    #[test]
+    fn default_job_body_stays_fixture_sized_no_path_moves() {
+        let bytes = build_centred_job_out("SMOKE", 10.0, 10.0).expect("build");
+        assert_eq!(bytes.len(), EMBEDDED_RECTANGLE_OUT.len());
+        let f = crate::topwisdom::decode(&bytes).expect("decode");
+        // Experimental helper still works, but default path must not use it.
+        let mut experimental = f.body.clone();
+        insert_path_moves_before_section_end(
+            &mut experimental,
+            &[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0)],
+        );
+        assert!(experimental.len() > f.body.len());
+    }
+
+    #[test]
+    fn fixture_has_no_standalone_move_opcodes_before_section_end() {
+        // Bytes 0x80/0x82 inside square69 sit in the c0/padding region, not as
+        // move records immediately before e2 02 — do not treat them as a polyline.
+        let f = crate::topwisdom::decode(EMBEDDED_SQUARE69_OUT).expect("decode");
+        let end = f
+            .body
+            .windows(2)
+            .position(|w| w == [op::MARKER, 0x02])
+            .expect("e2 02");
+        let ahead = &f.body[end.saturating_sub(8)..end];
+        assert!(
+            !ahead.iter().any(|&b| matches!(b, 0x80..=0x83)),
+            "unexpected move opcode immediately before e2 02: {:02x?}",
+            ahead
+        );
+    }
+
+    #[test]
+    fn reskin_same_dims_keeps_fixture_extents_and_length() {
+        let f = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("decode");
+        let body = reskin_rect_scaffold(&f.body, 212.789, 120.311).expect("reskin");
+        assert_eq!(body.len(), f.body.len());
+        assert_eq!(find_axis_extents(&body), find_axis_extents(&f.body));
+        let e2_a = f.body.windows(2).position(|w| w == [op::MARKER, 0x02]);
+        let e2_b = body.windows(2).position(|w| w == [op::MARKER, 0x02]);
+        assert_eq!(e2_a, e2_b);
+    }
+
+    #[test]
+    fn built_job_matches_fixture_container_size_and_scaffold_ops() {
+        let bytes = build_centred_job_out("PARITY", 69.0, 69.0).expect("build");
+        assert_eq!(bytes.len(), EMBEDDED_RECTANGLE_OUT.len());
+        let f = crate::topwisdom::decode(&bytes).expect("decode");
+        assert_eq!(f.filename(), "PARITY");
+        assert!(f.body.windows(2).any(|w| w == [0xC5, 0x02]));
+        assert!(f.body.windows(2).any(|w| w == [0xC0, 0x01]));
+        assert!(f.body.windows(2).any(|w| w == [op::MARKER, 0x02]));
+        assert!(!f.body.windows(2).any(|w| w == [op::CONFIG, 0x08]));
+        let extents = find_axis_extents(&f.body);
+        assert_eq!(extents.len(), 4);
+        assert!(extents.iter().all(|e| e.units.unsigned_abs() == 69_000));
+    }
+
+    #[test]
+    fn apply_cut_params_sets_power_slots() {
+        let f = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("decode");
+        let mut body = f.body;
+        sanitize_scaffold_cut_params(&mut body);
+        apply_scaffold_cut_params(
+            &mut body,
+            ScaffoldCutParams {
+                power_14bit: 3276,
+                feed_sub2: 7000,
+                feed_sub4: 100_000,
+            },
+        );
+        let mut saw_pow = false;
+        let mut i = 0;
+        while i + 4 <= body.len() {
+            if body[i] == op::PARAM && body[i + 1] == 0x01 {
+                assert_eq!(decode_2x7(&body[i + 2..i + 4]), Some(3276));
+                saw_pow = true;
+                break;
+            }
+            i += 1;
+        }
+        assert!(saw_pow);
+    }
+
+    #[test]
+    fn scaffold_extents_prefer_burn_over_return_home() {
+        let lines = [
+            "G0 X100 Y100",
+            "G1 X110 Y100 S10",
+            "G1 X110 Y110 S10",
+            "G1 X100 Y110 S10",
+            "G1 X100 Y100 S10",
+            "G0 X0 Y0 S0",
+        ]
+        .map(str::to_string);
+        let (w, h, max_s, _) = gcode_scaffold_extents_mm(&lines).expect("extents");
+        assert!((w - 10.0).abs() < 1e-9, "w={w}");
+        assert!((h - 10.0).abs() < 1e-9, "h={h}");
+        assert!((max_s - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scaffold_extents_fallback_when_all_s0() {
+        let lines = ["G0 X0 Y0", "G1 X10 Y0", "G1 X10 Y5", "G1 X0 Y5"].map(str::to_string);
+        let (w, h, max_s, _) = gcode_scaffold_extents_mm(&lines).expect("extents");
+        assert!((w - 10.0).abs() < 1e-9);
+        assert!((h - 5.0).abs() < 1e-9);
+        assert_eq!(max_s, 0.0);
+    }
+
+    #[test]
+    fn build_out_from_gcode_matches_centred_scaffold() {
+        let lines = ["G0 X0 Y0", "G1 X10 Y0", "G1 X10 Y10", "G1 X0 Y10"].map(str::to_string);
+        let got = build_out_from_gcode_lines(&lines, "SAVE").expect("build");
+        let want = build_centred_job_out("SAVE", 10.0, 10.0).expect("want");
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn inspect_out_round_trips_scaffold_size() {
+        let bytes = build_centred_job_out("IMP", 12.5, 8.0).expect("build");
+        let (name, w, h) = inspect_out_file(&bytes).expect("inspect");
+        assert_eq!(name, "IMP");
+        assert!((w - 12.5).abs() < 1e-6, "w={w}");
+        assert!((h - 8.0).abs() < 1e-6, "h={h}");
+    }
+}

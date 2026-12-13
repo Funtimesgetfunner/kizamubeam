@@ -54,9 +54,12 @@ The presets built into KizamuBeam use exactly this format, one file per device i
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `name` | yes | Localised name, e.g. `"Example Laser 10 W"` |
-| `fw` | yes | `fluidnc`, `grbl`, `grblhal`, `marlin` or `smoothie` |
+| `fw` | yes | Built-in id from `FIRMWARES`: `fluidnc`, `grbl`, `grblhal`, `marlin`, `smoothie`, `xtool`, `ruida`, or `topwisdom` |
 | `bedW`, `bedH` | yes | Work area in mm (10 to 5000) |
-| `baud` | no | Baud rate for USB |
+| `baud` | no | Baud rate for USB (TopWisdom shop path is 19200) |
+| `dtr` | no | `true` / `false` — DTR on open (TopWisdom presets use `true`) |
+| `uploadName` | no | Default controller filename stem for Ruida/TopWisdom uploads (A–Z / 0–9 / `_` / `-`, max 24) |
+| `uploadIncrement` | no | `true` to append a counter to `uploadName` |
 | `sMax` | no | S value for 100 % power |
 | `rapid`, `accel`, `junction` | no | Rapid speed (mm/min), acceleration (mm/s²) and junction deviation (mm) for time estimates |
 | `conn` | no | `serial`, `tcp` or `ws` |

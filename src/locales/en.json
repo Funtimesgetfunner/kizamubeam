@@ -5328,6 +5328,7 @@
   "Automatische Stege dieses Layers entfernen": "Remove automatic tabs of this layer",
   "Z-Achse: tiefster Versatz {z} mm überschreitet die Materialstärke {m} mm — der Kopf könnte ins Bett fahren.": "Z axis: deepest offset {z} mm exceeds the material thickness {m} mm — the head could crash into the bed.",
   "Dateiname für Controller-Uploads": "Filename for controller uploads",
+  "TopWisdom: Name der .out-Datei auf dem Bedienfeld (max. 24 Zeichen, A–Z / 0–9 / _ / -). Leer = KIZAMU.": "TopWisdom: .out filename on the control panel (max 24 chars, A–Z / 0–9 / _ / -). Empty = KIZAMU.",
   "Dateiname hochzählen": "Increment filename",
   "Pro Upload _2, _3 … anhängen (braucht eine Ziffer im Namen). Aus = überschreiben wie bisher.": "Append _2, _3 … per upload (needs a digit in the name). Off = overwrite as before.",
   "Start sperren": "Lock start",
