@@ -251,15 +251,16 @@ impl LayerAcc {
         }
     }
 
+    fn has_hatch(&self) -> bool {
+        self.geom.iter().any(|g| matches!(g, CanvasGeom::Hatch { .. }))
+    }
+
     fn into_canvas_layer(mut self, layer_id_0: usize, rank: usize) -> Option<CanvasLayer> {
         self.flush_poly();
         if self.geom.is_empty() {
             return None;
         }
-        let engrave = self
-            .geom
-            .iter()
-            .any(|g| matches!(g, CanvasGeom::Hatch { .. }));
+        let engrave = self.has_hatch();
         Some(CanvasLayer {
             header: path_layer_header_at(
                 layer_id_0,
@@ -357,6 +358,16 @@ pub fn canvas_layers_from_gcode(lines: &[String]) -> Result<Vec<CanvasLayer>, St
     acc.flush_poly();
     flush_layer(cur_id, acc, &mut layers);
 
+    for (_, acc) in &mut layers {
+        acc.flush_poly();
+    }
+    // Tzoutput-v2 file order: Cuts first, then Engrave (stable within each).
+    layers.sort_by(|a, b| {
+        let ae = u8::from(a.1.has_hatch());
+        let be = u8::from(b.1.has_hatch());
+        ae.cmp(&be)
+    });
+
     let mut ids: Vec<i32> = layers.iter().map(|(id, _)| *id).collect();
     ids.sort_unstable();
     ids.dedup();
@@ -388,21 +399,25 @@ pub fn build_save_out_from_gcode(lines: &[String], default_name: &str) -> Result
 }
 
 /// Emit an on-disk XOR `.out` from canvas layers. Extents from geometry bbox.
-/// Empty geometry is an error. Start is **not** this function.
+/// Layer order matches Tzoutput-v2: **Cuts before Engrave** (stable). Start is **not** this function.
 pub fn build_job_out_from_canvas(filename: &str, layers: &[CanvasLayer]) -> Result<Vec<u8>, String> {
+    let mut ordered: Vec<&CanvasLayer> = layers.iter().collect();
+    ordered.sort_by(|a, b| {
+        u8::from(a.header.cd_sub != 0).cmp(&u8::from(b.header.cd_sub != 0))
+    });
     let (min_x, min_y, max_x, max_y) =
         canvas_bounds_mm(layers).ok_or_else(|| "no canvas geometry".to_string())?;
     let width = (max_x - min_x).abs().max(1.0);
     let height = (max_y - min_y).abs().max(1.0);
     let origin = (min_x, min_y);
-    let ops: Vec<Vec<PathOp>> = layers
+    let ops: Vec<Vec<PathOp>> = ordered
         .iter()
         .map(|l| canvas_geom_to_ops(&l.geom, origin))
         .collect();
     if ops.iter().all(|o| o.is_empty()) {
         return Err("no path ops from canvas geometry".into());
     }
-    let path_layers: Vec<PathLayer<'_>> = layers
+    let path_layers: Vec<PathLayer<'_>> = ordered
         .iter()
         .zip(ops.iter())
         .map(|(l, o)| PathLayer {
@@ -682,6 +697,48 @@ mod tests {
             parsed[1].header.cut.power_14bit,
             per_mille_to_14bit(690) as i64
         );
+    }
+
+    #[test]
+    fn emit_order_cuts_before_engrave_like_tzoutput_v2() {
+        // Work-tab order 1, 3, 8 (blue, green En, orange); file order 1, 8, 3.
+        let lines = [
+            ";KB_TW_LAYER=1 sub=-1",
+            "G0 X0 Y0",
+            "G1 X10 Y0 S30 F6000",
+            "G1 X10 Y8 S30 F6000",
+            ";KB_TW_LAYER=3 sub=-1",
+            "G0 X0 Y12",
+            "G1 X8 Y12 S20 F18000",
+            "G0 X0 Y12.2",
+            "G1 X8 Y12.2 S20 F18000",
+            ";KB_TW_LAYER=8 sub=-1",
+            "G0 X0 Y0",
+            "G1 X20 Y0 S69 F3000",
+            "G1 X20 Y10 S69 F3000",
+        ]
+        .map(str::to_string);
+        let parsed = canvas_layers_from_gcode(&lines).expect("parse");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].header.e0_11[1], 1);
+        assert_eq!(parsed[0].header.cd_sub, 0);
+        assert_eq!(parsed[1].header.e0_11[1], 8);
+        assert_eq!(parsed[1].header.cd_sub, 0);
+        assert_eq!(parsed[2].header.e0_11[1], 3);
+        assert_eq!(parsed[2].header.cd_sub, 2);
+        let bytes = build_save_out_from_gcode(&lines, "V2ORD").expect("emit");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        let mut ids = Vec::new();
+        let mut i = 0;
+        while i + 10 <= f.body.len() {
+            if f.body[i] == op::E_PARAM && f.body[i + 1] == 0x11 {
+                ids.push(f.body[i + 3]);
+                i += 10;
+                continue;
+            }
+            i += 1;
+        }
+        assert_eq!(ids, vec![1, 8, 3], "e0 11 ids in body order");
     }
 
     #[test]
