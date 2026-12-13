@@ -1102,6 +1102,65 @@ mod tests {
         assert!(extents.iter().all(|e| e.units.unsigned_abs() == 100_000));
     }
 
+    /// Mid-body / tail copies of ±extents must all be rewritten (not only the leading quartet).
+    #[test]
+    fn reskin_rewrites_all_old_extent_blobs() {
+        let rect = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("rect");
+        let old_x = encode_5x7(212_789);
+        let old_y = encode_5x7(120_311);
+        let old_nx = encode_5x7(-212_789);
+        let old_ny = encode_5x7(-120_311);
+        assert!(
+            rect.body.windows(5).any(|w| w == old_x.as_slice()),
+            "fixture must contain +X extent blob"
+        );
+        assert!(
+            rect.body.windows(5).any(|w| w == old_y.as_slice()),
+            "fixture must contain +Y extent blob"
+        );
+        let body = reskin_rect_scaffold(&rect.body, 50.0, 25.0).expect("reskin");
+        for (label, blob) in [
+            ("+X", old_x),
+            ("+Y", old_y),
+            ("-X", old_nx),
+            ("-Y", old_ny),
+        ] {
+            assert!(
+                !body.windows(5).any(|w| w == blob.as_slice()),
+                "old {label} extent blob must be gone after reskin"
+            );
+        }
+        let new_x = encode_5x7(50_000);
+        let new_y = encode_5x7(25_000);
+        assert!(body.windows(5).filter(|w| *w == new_x.as_slice()).count() >= 2);
+        assert!(body.windows(5).filter(|w| *w == new_y.as_slice()).count() >= 2);
+        let extents = find_axis_extents(&body[..36]);
+        assert_eq!(extents.len(), 4);
+        assert_eq!(extents[0].units.unsigned_abs(), 50_000);
+        assert_eq!(extents[1].units.unsigned_abs(), 25_000);
+    }
+
+    /// Zeroing extent fields leaves rect and square structurally identical.
+    #[test]
+    fn rect_and_square_differ_only_in_extent_blobs() {
+        let rect = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("rect");
+        let square = crate::topwisdom::decode(EMBEDDED_SQUARE69_OUT).expect("square");
+        assert_eq!(rect.body.len(), square.body.len());
+        let mut a = rect.body.clone();
+        let mut b = square.body.clone();
+        for (body, x, y) in [
+            (&mut a, 212_789_i64, 120_311_i64),
+            (&mut b, 69_000_i64, 69_000_i64),
+        ] {
+            for v in [x, y, -x, -y] {
+                let from = encode_5x7(v);
+                let z = [0u8; 5];
+                replace_5byte_blob(body, &from, &z);
+            }
+        }
+        assert_eq!(a, b, "after clearing extents, bodies must match");
+    }
+
     #[test]
     fn built_job_matches_fixture_container_size_and_scaffold_ops() {
         let bytes = build_centred_job_out("PARITY", 69.0, 69.0).expect("build");
