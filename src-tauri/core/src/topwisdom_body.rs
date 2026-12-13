@@ -1073,6 +1073,35 @@ mod tests {
         );
     }
 
+    /// Size 100 mm encodes as the same 5-byte field as scaffold `c5 sub=4` (100000).
+    /// Reskin must replace only *old* extent blobs so that constant stays intact.
+    #[test]
+    fn reskin_to_100mm_preserves_c5_feed_constants() {
+        let rect = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("rect");
+        let body = reskin_rect_scaffold(&rect.body, 100.0, 100.0).expect("reskin");
+        let mut i = 0;
+        let mut saw_sub4 = false;
+        let mut saw_sub2 = false;
+        while i + 7 <= body.len() {
+            if body[i] == op::FEED {
+                let sub = body[i + 1];
+                let v = decode_5x7(&body[i + 2..i + 7]).expect("c5 value");
+                if sub == 4 {
+                    assert_eq!(v, 100_000, "c5 sub=4 must stay 100 mm constant");
+                    saw_sub4 = true;
+                }
+                if sub == 2 {
+                    assert_eq!(v, 7_000, "c5 sub=2 must stay 7000");
+                    saw_sub2 = true;
+                }
+            }
+            i += 1;
+        }
+        assert!(saw_sub2 && saw_sub4, "expected both c5 feed records");
+        let extents = find_axis_extents(&body);
+        assert!(extents.iter().all(|e| e.units.unsigned_abs() == 100_000));
+    }
+
     #[test]
     fn built_job_matches_fixture_container_size_and_scaffold_ops() {
         let bytes = build_centred_job_out("PARITY", 69.0, 69.0).expect("build");
