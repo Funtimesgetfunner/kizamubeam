@@ -414,7 +414,15 @@ function canRun(): boolean {
   return !why;
 }
 
+/** TopWisdom Start is blocked until `.out` encodes real design paths (scaffold rect only today). */
+export function topWisdomStartBlocker(): string | null {
+  if (device.fw !== 'topwisdom') return null;
+  return t('TopWisdom-Start ist deaktiviert: die .out-Datei enthält noch nur das AutoLaser-Rechteck-Gerüst (Bounding-Box) mit Layer-Max-Leistung — kein echtes Pfad-Encoding. Rahmen / „In Steuerung speichern“ bleiben. Bitte AutoLaser-Exports (100×50 mm, Speed/Power-Sweep, Kreis/Dreieck) für die Pfad-RE.');
+}
+
 export async function startJob(ed: Editor, src?: JobSource) {
+  const twBlock = topWisdomStartBlocker();
+  if (twBlock) return void notify(twBlock, true);
   if (!canRun()) return;
   if (machine.remote) {
     if (!src && !designOk(ed)) return;
@@ -435,6 +443,8 @@ export async function startJob(ed: Editor, src?: JobSource) {
  * die Stelle ist Bewegung i bei Anteil frac. Der Job wird neu berechnet und muss zur Vorschau passen.
  */
 export async function startJobAt(ed: Editor, preview: Moves, i: number, frac: number, src?: JobSource): Promise<boolean> {
+  const twBlock = topWisdomStartBlocker();
+  if (twBlock) return notify(twBlock, true), false;
   if (!canRun()) return false;
   if (machine.remote) return notify(t('„Start hier“ geht über einen anderen KizamuBeam noch nicht.'), true), false;
   const job = await makeJob(ed, false, src);
@@ -1062,7 +1072,7 @@ function laserTab(ed: Editor): HTMLElement {
       })(),
       h('button', { class: 'btn small', 'data-tw-hide': '1', title: t('Drehachse (Rotary) einrichten'), onclick: () => openRotaryDialog() }, t('Drehachse …')),
     ),
-    h('div', { class: 'note', hidden: true, 'data-tw-start-note': '1' }, t('TopWisdom: .out speichert nur Größe (zentriert). Bett-Platz und „Starten ab“ ändern die Datei nicht — Position am Bedienfeld / nach Home (0x2C).')),
+    h('div', { class: 'note', hidden: true, 'data-tw-start-note': '1' }, t('TopWisdom: Start ist deaktiviert — .out ist noch Bounding-Box-Gerüst (nicht Design-Pfade). Rahmen / „In Steuerung speichern“ / Bewegung ok. .out speichert zentrierte Extents; Position am Bedienfeld / nach Home (0x2C).')),
     jobOrderBox(ed, check),
     h('div', { class: 'conn-row' },
       h('button', { class: 'btn', title: t('Umsortier-Schalter des Geräte-Presets einstellen (Innen zuerst, Leerwege, Gruppen, Ecken)'), onclick: () => openOptimizeDialog() }, t('Optimierung …')),
@@ -1135,6 +1145,12 @@ function laserTab(ed: Editor): HTMLElement {
     portSel.disabled = on || machine.connecting || !isTauri();
     refreshBtn.disabled = portSel.disabled;
     for (const b of [startB, frameB, contourB, homeB, originB]) b.disabled = !on || busy;
+    if (device.fw === 'topwisdom') {
+      startB.disabled = true;
+      startB.title = t('TopWisdom-Start deaktiviert bis echtes .out-Pfad-Encoding (Gerüst-Rechteck wäre unsicher). Rahmen / Speichern bleiben.');
+    } else {
+      startB.title = t('Job starten');
+    }
     homeB.title = device.fw === 'topwisdom'
       ? t('Werkursprung anfahren (0x2C → 0,0), nicht Maschinen-Endschalter')
       : t('Referenzfahrt');

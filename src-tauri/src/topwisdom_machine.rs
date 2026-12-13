@@ -1,10 +1,12 @@
 //! TopWisdom TL-410C as a KizamuBeam machine backend (serial Session + GRBL-like status).
 //!
-//! Shared Move/Frame/Start path:
+//! Shared Move/Frame path (Start gated off until real `.out` paths):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
 //! - absolute `G0` / `$J=G90` / Frame corners → OnlineOperate **`0x2C` / `0x85`**
 //!   (AutoLaser Axis plane absolute; same packing as work-origin Home)
-//! - Start builds/sends `.out`
+//! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) still allowed for panel Reading File / Range
+//! - **Start + Start-tail refused** — builder still reskins AutoLaser bbox scaffold;
+//!   tube-on would cut a full-power rectangle, not design paths (TPR-9)
 //!
 //! **No live cut / fire:** shop machine has no chiller. Do not pursue powered Start or
 //! tube-on validation. Non-zero power overlay (`c0` slots / S→14-bit) and Start-tail
@@ -503,8 +505,20 @@ impl<E: Events> TopWisdomStreamer<E> {
     fn run_job(&mut self, lines: &[String], rx: &Receiver<Cmd>) {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
-        // `;KB_TW_UPLOAD=1` → file only (Ruida “In Steuerung speichern” parity); else Start tail.
+        // `;KB_TW_UPLOAD=1` → file only (Ruida “In Steuerung speichern” parity).
+        // Anything else would append Start-tail on a bbox scaffold — refuse (TPR-9).
         let upload_only = lines.iter().any(|l| l.trim() == ";KB_TW_UPLOAD=1");
+        if !upload_only {
+            self.events.done(
+                false,
+                "TopWisdom: Start disabled until .out encodes real design paths \
+                 (scaffold is AutoLaser bounding-box rect + max layer power). \
+                 Use Frame / Range / „In Steuerung speichern“ only.",
+            );
+            self.cancel = false;
+            self.cancel_flag.store(false, Ordering::SeqCst);
+            return;
+        }
         match lines_to_out_bytes(lines, &self.upload_name) {
             Ok(out) => {
                 self.busy.store(true, Ordering::SeqCst);
