@@ -212,7 +212,27 @@ impl LayerAcc {
         }
     }
 
+    fn push_hatch_seg(&mut self, a: (f64, f64), b: (f64, f64)) {
+        if let Some(CanvasGeom::Hatch { segs_mm }) = self.geom.last_mut() {
+            segs_mm.push((a, b));
+            return;
+        }
+        self.geom.push(CanvasGeom::Hatch {
+            segs_mm: vec![(a, b)],
+        });
+    }
+
     fn flush_poly(&mut self) {
+        if self.poly.len() == 2 {
+            let a = self.poly[0];
+            let b = self.poly[1];
+            // Isolated horizontal G1 (KB scan fill) → Tzoutput `80`/`a0`.
+            if (a.1 - b.1).abs() < 1e-9 && (a.0 - b.0).abs() > 1e-9 {
+                self.push_hatch_seg(a, b);
+                self.poly.clear();
+                return;
+            }
+        }
         if self.poly.len() >= 2 {
             self.geom.push(CanvasGeom::Polyline {
                 pts_mm: std::mem::take(&mut self.poly),
@@ -237,13 +257,16 @@ impl LayerAcc {
 
 fn parse_kb_tw_layer(line: &str) -> Option<i32> {
     let t = line.trim();
-    let rest = t.strip_prefix(";KB_TW_LAYER=")?;
-    let id = rest.split_whitespace().next()?.split('=').next()?;
-    id.parse().ok()
+    if let Some(rest) = t.strip_prefix(";KB_TW_LAYER=") {
+        return rest.split_whitespace().next()?.parse().ok();
+    }
+    let rest = t.strip_prefix("; KZB1 layer ")?;
+    rest.split_whitespace().next()?.parse().ok()
 }
 
 /// Split G-code into one [`CanvasLayer`] per `;KB_TW_LAYER=` (KizamuBeam UI layer).
 /// Without markers, all cut moves are layer 0. G0 / S0 are travel (break polyline).
+/// Isolated horizontal G1 cuts become hatch (`0x80`+`0xa0`); outlines stay polylines.
 pub fn canvas_layers_from_gcode(lines: &[String]) -> Result<Vec<CanvasLayer>, String> {
     let mut layers: Vec<(i32, LayerAcc)> = Vec::new();
     let mut cur_id = 0i32;
@@ -546,5 +569,55 @@ mod tests {
         assert_eq!(name, "NLAY");
         assert!(w >= 8.0 && w <= 10.02, "w={w}");
         assert!(h >= 19.0, "h={h}");
+    }
+
+    #[test]
+    fn gcode_scan_fill_becomes_hatch_outline_stays_polyline() {
+        let fill = [
+            "G0 X0 Y0",
+            "G1 X10 Y0 S20 F1000",
+            "G0 X0 Y0.2",
+            "G1 X10 Y0.2 S20 F1000",
+            "G0 X0 Y0.4",
+            "G1 X10 Y0.4 S20 F1000",
+        ]
+        .map(str::to_string);
+        let layers = canvas_layers_from_gcode(&fill).expect("fill");
+        assert_eq!(layers.len(), 1);
+        match &layers[0].geom[..] {
+            [CanvasGeom::Hatch { segs_mm }] => assert_eq!(segs_mm.len(), 3),
+            other => panic!("expected one coalesced hatch, got {other:?}"),
+        }
+        let bytes = build_save_out_from_gcode(&fill, "FILL").expect("emit");
+        let f = crate::topwisdom::decode(&bytes).expect("decode");
+        let n_a0 = f.body.iter().filter(|&&b| b == op::OFFSET).count();
+        assert_eq!(n_a0, 3);
+
+        let outline = [
+            "G0 X0 Y0",
+            "G1 X10 Y0 S20 F1000",
+            "G1 X10 Y8 S20 F1000",
+            "G1 X0 Y8 S20 F1000",
+            "G1 X0 Y0 S20 F1000",
+        ]
+        .map(str::to_string);
+        let ol = canvas_layers_from_gcode(&outline).expect("outline");
+        assert!(ol[0].geom.iter().any(|g| matches!(g, CanvasGeom::Polyline { .. })));
+        assert!(!ol[0].geom.iter().any(|g| matches!(g, CanvasGeom::Hatch { .. })));
+    }
+
+    #[test]
+    fn kzb1_layer_comment_also_splits() {
+        let lines = [
+            "; KZB1 layer 0 sub -1",
+            "G0 X0 Y0",
+            "G1 X4 Y0 S10 F800",
+            "; KZB1 layer 1 sub -1",
+            "G0 X0 Y5",
+            "G1 X4 Y5 S20 F800",
+        ]
+        .map(str::to_string);
+        let layers = canvas_layers_from_gcode(&lines).expect("kzb1");
+        assert_eq!(layers.len(), 2);
     }
 }
