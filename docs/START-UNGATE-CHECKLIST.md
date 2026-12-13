@@ -9,7 +9,14 @@ implied by coding progress. Authoritative gates today:
 | Rust | `TOPWISDOM_START_ENABLED = true` in `topwisdom_machine.rs` | Start jobs allowed |
 
 **Ungated 2026-12-13 America/Tijuana** — Cyrus OK for quick fire test (3 mm acrylic).
-Start sends **path/AABB Save `.out`** + Start-tail — never `build_centred_job_out`.
+
+| Mode | Behavior |
+|---|---|
+| PC Start | **LCD path encoder** (`build_save_out_from_gcode`) → serial **store** — never `build_centred_job_out` |
+| Host Start-tail | **`TOPWISDOM_HOST_START_TAIL = false`** — prefer **panel Start** to fire |
+| Panel Start | IRL fire after PC store / Reading File |
+
+Encoder chain: `start_or_save_out_bytes` → `build_out_from_gcode_lines` → `build_save_out_from_gcode` → `build_job_out_from_canvas` (a1/81/a2 + LCD `e0 11` zeros).
 
 ## Checklist at flip
 

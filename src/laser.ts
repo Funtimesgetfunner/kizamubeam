@@ -415,8 +415,9 @@ function canRun(): boolean {
 }
 
 /**
- * TopWisdom Start ungated with rust `TOPWISDOM_START_ENABLED`. Start sends the same
- * path/AABB `.out` as Save (not the centred extents scaffold), then Start-tail.
+ * TopWisdom Start ungated with rust `TOPWISDOM_START_ENABLED`. PC Start builds the same
+ * LCD path `.out` as Save (not the bbox scaffold) and stores it; fire via panel Start
+ * unless rust `TOPWISDOM_HOST_START_TAIL` is on.
  */
 export function topWisdomStartBlocker(): string | null {
   return null;

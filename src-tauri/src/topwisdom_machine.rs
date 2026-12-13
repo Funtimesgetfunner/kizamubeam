@@ -5,12 +5,12 @@
 //! - absolute `G0` / `$J=G90` / Frame·Contour → OnlineOperate **`0x2C` / `0x85`**
 //!   (Contour densifies chords + mid-stream fire without per-chord settle; endpoints settle)
 //! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) → [`build_out_from_gcode_lines`] (path/AABB)
-//! - **Start** (when `TOPWISDOM_START_ENABLED`) uses the **same path builder** + Start-tail
+//! - **Start** (when `TOPWISDOM_START_ENABLED`) uses the **same LCD path builder as Save**
 //!   — **never** [`kizamubeam_core::topwisdom_body::build_centred_job_out`] (extents scaffold).
+//!   Default: serial **store only**; panel Start fires (`TOPWISDOM_HOST_START_TAIL` off).
 //!
-//! Live proof (msi COM3): relative D2 jog; abs `0x2C`/`0x85`; S=0 `.out` transfer; panel
-//! Range/LCD. Start-tail `E1 04 D1 00` + non-zero power overlay from AutoLaser RE —
-//! first live fire: Cyrus acrylic test (ungated 2026-12-13).
+//! Live proof (msi COM3): relative D2 jog; abs `0x2C`/`0x85`; path `.out` transfer; panel
+//! Range/LCD. Acrylic fire test (ungated 2026-12-13): PC store → panel Start.
 
 use crate::stream::{Cmd, Events};
 use kizamubeam_core::ruida::{
@@ -26,9 +26,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
-/// Live Start + Start-tail. When true: `run_job` sends path/AABB `.out` (Save builder)
-/// + Start-tail — never the centred extents scaffold. UI blocker must also be clear.
+/// Live Start allowed. When true: `run_job` builds path/AABB `.out` (Save/LCD encoder)
+/// and serial-stores it — never the centred extents scaffold. UI blocker must also be clear.
 const TOPWISDOM_START_ENABLED: bool = true;
+/// Host Start-tail (`E1 04 D1 00`) after store. Prefer **false**: PC Start = build+store;
+/// fire from **panel Start**. Set true only if Cyrus wants host-initiated fire.
+const TOPWISDOM_HOST_START_TAIL: bool = false;
 /// Per-command relative D2 jog clamp (50 mm).
 const MAX_JOG_UM: i64 = 50_000;
 /// Default bed when connect params are missing (TL-410C).
@@ -520,8 +523,9 @@ impl<E: Events> TopWisdomStreamer<E> {
     fn run_job(&mut self, lines: &[String], rx: &Receiver<Cmd>) {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
-        // `;KB_TW_UPLOAD=1` → file only (Ruida “In Steuerung speichern” parity).
-        // Plain Start: path builder as Save + Start-tail (never `build_centred_job_out`).
+        // `;KB_TW_UPLOAD=1` → store only (Ruida “In Steuerung speichern” parity).
+        // Plain Start (ungated): same LCD path encoder as Save; store by default.
+        // Host Start-tail only when `TOPWISDOM_HOST_START_TAIL` (prefer panel Start to fire).
         let upload_only = lines.iter().any(|l| l.trim() == ";KB_TW_UPLOAD=1");
         if !upload_only && !TOPWISDOM_START_ENABLED {
             self.events.done(
@@ -534,6 +538,7 @@ impl<E: Events> TopWisdomStreamer<E> {
             self.cancel_flag.store(false, Ordering::SeqCst);
             return;
         }
+        let host_start_tail = !upload_only && TOPWISDOM_HOST_START_TAIL;
         match start_or_save_out_bytes(lines, &self.upload_name) {
             Ok(out) => {
                 self.busy.store(true, Ordering::SeqCst);
@@ -542,10 +547,10 @@ impl<E: Events> TopWisdomStreamer<E> {
                 self.events.line(&format!(
                     "[TopWisdom] sending path .out ({} bytes, serial raw){}…",
                     out.len(),
-                    if upload_only {
-                        " (upload only, no Start tail)"
-                    } else {
+                    if host_start_tail {
                         " + Start tail E1 04 D1 00"
+                    } else {
+                        " (store only — panel Start to fire)"
                     }
                 ));
                 // Chunk + poll Cmd queue between slices so Stop mid-transfer works
@@ -568,7 +573,7 @@ impl<E: Events> TopWisdomStreamer<E> {
                     self.sess.settle_rx();
                 }
                 if result.is_ok() {
-                    if upload_only {
+                    if !host_start_tail {
                         self.events.progress(total, total, total, 0);
                     } else if self.poll_cancel(rx) {
                         result = Err("transfer cancelled before start tail".into());
@@ -588,14 +593,14 @@ impl<E: Events> TopWisdomStreamer<E> {
                     self.emit_status();
                 }
                 match result {
-                    Ok(()) if upload_only => self.events.done(
+                    Ok(()) if host_start_tail => self.events.done(
                         true,
-                        "TopWisdom: path .out in Steuerung gespeichert (ohne Start-tail). \
-                         Am Panel Reading File / Range nutzen.",
+                        "TopWisdom: path .out + Start-tail (E1 04 D1 00) gesendet.",
                     ),
                     Ok(()) => self.events.done(
                         true,
-                        "TopWisdom: path .out + Start-tail (E1 04 D1 00) gesendet.",
+                        "TopWisdom: path .out gespeichert (LCD encoder, kein Host-Start-tail). \
+                         Am Panel Start drücken zum Schneiden / Reading File / Range prüfen.",
                     ),
                     Err(e) if e.contains("cancel") => {
                         self.events.done(false, "TopWisdom: Transfer abgebrochen.");
