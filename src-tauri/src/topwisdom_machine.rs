@@ -1,11 +1,13 @@
 //! TopWisdom TL-410C as a KizamuBeam machine backend (serial Session + GRBL-like status).
 //!
-//! Shared Move/Frame path (Start gated; Save/upload emit path layers):
+//! Shared Move/Frame path (Start **UI + rust gated**; Save/upload emit path layers):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
 //! - absolute `G0` / `$J=G90` / Frame corners → OnlineOperate **`0x2C` / `0x85`**
 //!   (AutoLaser Axis plane absolute; same packing as work-origin Home)
-//! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) → `build_save_out_from_gcode` (N layers)
-//! - **Start + Start-tail refused** — `build_centred_job_out` is not on this path (TPR-9)
+//! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) → [`build_out_from_gcode_lines`] (path/AABB)
+//! - **Start refused** (UI `topWisdomStartBlocker` + this module). When ungated, Start
+//!   must use the **same path builder** + Start-tail — **never**
+//!   [`kizamubeam_core::topwisdom_body::build_centred_job_out`] (extents rect scaffold).
 //!
 //! **No live cut / fire:** shop machine has no chiller. Do not pursue powered Start or
 //! tube-on validation. Non-zero power overlay (`c0` slots / S→14-bit) and Start-tail
@@ -27,6 +29,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
+/// Live Start + Start-tail. Keep **false** (UI `topWisdomStartBlocker` also gates).
+/// When flipped: `run_job` sends path/AABB `.out` (Save builder) + Start-tail —
+/// never the centred extents scaffold.
+const TOPWISDOM_START_ENABLED: bool = false;
 /// Per-command relative D2 jog clamp (50 mm).
 const MAX_JOG_UM: i64 = 50_000;
 /// Default bed when connect params are missing (TL-410C).
@@ -505,9 +511,11 @@ impl<E: Events> TopWisdomStreamer<E> {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
         // `;KB_TW_UPLOAD=1` → file only (Ruida “In Steuerung speichern” parity).
-        // Anything else would append Start-tail on a bbox scaffold — refuse (TPR-9).
+        // Plain Start stays gated (`TOPWISDOM_START_ENABLED` + UI blocker). When that
+        // flag flips, Start uses the **same path builder as Save** + Start-tail —
+        // never `build_centred_job_out`.
         let upload_only = lines.iter().any(|l| l.trim() == ";KB_TW_UPLOAD=1");
-        if !upload_only {
+        if !upload_only && !TOPWISDOM_START_ENABLED {
             self.events.done(
                 false,
                 "TopWisdom: Start disabled (no live fire). \
@@ -518,7 +526,7 @@ impl<E: Events> TopWisdomStreamer<E> {
             self.cancel_flag.store(false, Ordering::SeqCst);
             return;
         }
-        match lines_to_out_bytes(lines, &self.upload_name) {
+        match start_or_save_out_bytes(lines, &self.upload_name) {
             Ok(out) => {
                 self.busy.store(true, Ordering::SeqCst);
                 self.state_name = "Run";
@@ -574,12 +582,12 @@ impl<E: Events> TopWisdomStreamer<E> {
                 match result {
                     Ok(()) if upload_only => self.events.done(
                         true,
-                        "TopWisdom: .out in Steuerung gespeichert (ohne Start-tail). \
+                        "TopWisdom: path .out in Steuerung gespeichert (ohne Start-tail). \
                          Am Panel Reading File / Range nutzen.",
                     ),
                     Ok(()) => self.events.done(
                         true,
-                        "TopWisdom: scaffold .out + Start-tail (E1 04 D1 00) gesendet.",
+                        "TopWisdom: path .out + Start-tail (E1 04 D1 00) gesendet.",
                     ),
                     Err(e) if e.contains("cancel") => {
                         self.events.done(false, "TopWisdom: Transfer abgebrochen.");
@@ -745,7 +753,9 @@ fn laser_off_path_mm(lines: &[String]) -> Option<Vec<(f64, f64)>> {
     Some(out)
 }
 
-/// Panel-ready path `.out` from G-code — Save / upload (not Start).
-fn lines_to_out_bytes(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
+/// Path/AABB `.out` for Save, upload, **and** Start-when-ungated.
+///
+/// Always [`build_out_from_gcode_lines`] — never `build_centred_job_out`.
+fn start_or_save_out_bytes(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
     build_out_from_gcode_lines(lines, default_name)
 }

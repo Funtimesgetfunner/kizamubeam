@@ -1340,8 +1340,10 @@ pub fn inspect_out_file(bytes: &[u8]) -> Result<(String, f64, f64), String> {
     ))
 }
 
-/// Save / upload XOR `.out` from G-code: N KizamuBeam layers → [`build_layered_job_out`].
-/// **Not** the Start path (`build_centred_job_out` stays off Start).
+/// Path/AABB XOR `.out` from G-code: N KizamuBeam layers → [`build_layered_job_out`].
+///
+/// Used by **Save**, **upload**, and **Start-when-ungated**. Never call
+/// [`build_centred_job_out`] for Start — that is the extents-rectangle scaffold hazard.
 /// Optional `;KB_OUT=` filename; `;KB_TW_LAYER=` splits UI layers (per-layer S/F).
 pub fn build_out_from_gcode_lines(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
     crate::topwisdom_geom::build_save_out_from_gcode(lines, default_name)
@@ -2219,13 +2221,19 @@ mod tests {
         .map(str::to_string);
         let got = build_out_from_gcode_lines(&lines, "SAVE").expect("build");
         let want = build_centred_job_out("SAVE", 10.0, 10.0).expect("bbox");
-        assert_ne!(got, want, "Save must not be extents-only scaffold");
+        assert_ne!(got, want, "Save/Start-when-ungated must not be extents-only scaffold");
         let (name, w, h) = inspect_out_file(&got).expect("inspect");
         assert_eq!(name, "SAVE");
         assert!((w - 10.0).abs() < 0.02, "w={w}");
         assert!((h - 10.0).abs() < 0.02, "h={h}");
         let f = crate::topwisdom::decode(&got).expect("decode");
         assert!(f.body.iter().any(|&b| b == op::MOVE_FULL));
+        // AABB outline: 80 + 82 pad + a0 corners (same bytes Start would send).
+        let path0 = first_path_offset(&f.body).expect("path");
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
+        assert!(matches!(ops[0], PathOp::AbsXy { .. }));
+        assert!(ops.iter().any(|o| matches!(o, PathOp::PairA0 { .. })));
     }
 
     #[test]

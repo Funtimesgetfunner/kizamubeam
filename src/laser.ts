@@ -414,7 +414,11 @@ function canRun(): boolean {
   return !why;
 }
 
-/** TopWisdom Start stays off (no live fire). Save/upload already emit design paths. */
+/**
+ * TopWisdom Start stays off (no live fire / no tube). Gate remains until intentionally
+ * cleared together with rust `TOPWISDOM_START_ENABLED`. Ungated Start would send the
+ * same path/AABB `.out` as Save (not the centred extents scaffold), then Start-tail.
+ */
 export function topWisdomStartBlocker(): string | null {
   if (device.fw !== 'topwisdom') return null;
   return t('TopWisdom-Start ist deaktiviert (kein Live-Start, keine Tube). .out speichern und „In Steuerung speichern“ schreiben Design-Pfade (Layer, Scan-Hatch) für Panel-Range. Rahmen und Bewegung bleiben.');

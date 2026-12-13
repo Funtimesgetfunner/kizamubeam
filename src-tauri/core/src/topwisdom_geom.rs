@@ -1,8 +1,9 @@
 //! Canvas geometry → TopWisdom path layers (polyline, circle, hatch).
 //!
 //! Millimetres, y up, origin at the design bbox min (same placement as the
-//! Tzoutput circle sitting at `(r, r)` in job space). **Not** the Start path:
-//! [`crate::topwisdom_body::build_centred_job_out`] stays extents-only.
+//! Tzoutput circle sitting at `(r, r)` in job space). Start-when-ungated uses this
+//! same path builder; [`crate::topwisdom_body::build_centred_job_out`] is
+//! extents-scaffold only (SMOKE/tests) — never Start.
 //! Cut power/feed default to zero — do not invent fire.
 
 use crate::topwisdom_body::{
@@ -431,7 +432,7 @@ pub fn canvas_layers_from_gcode(lines: &[String]) -> Result<Vec<CanvasLayer>, St
     Ok(out)
 }
 
-/// Save / upload `.out` from G-code (N KB layers). **Not** Start.
+/// Path `.out` from G-code (N KB layers). Save / upload / Start-when-ungated.
 pub fn build_save_out_from_gcode(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
     let mut filename = default_name.to_string();
     for raw in lines {
