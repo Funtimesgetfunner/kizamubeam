@@ -21,8 +21,10 @@ When both flip, Start sends **path/AABB Save `.out`** + Start-tail — never
 - [x] Circles (chord rings / `CanvasGeom::Circle`) → `192×a1` packing
 - [x] Non-AABB polylines → Rel14 with line-style **`0x81`/`0xa2`** (not circle `0xa1`)
 - [x] Ungated Start path wired to Save builder (scaffold not on Start)
-- [ ] Multi-shape SVG/G-code Save body parity vs full Tzoutput (placement + hatch density) reviewed on a real circle+triangle job file
+- [x] Circle+triangle Save vs Tzoutput reviewed (`kb-circle-triangle-save.out` dump): extents + 192×a1 + 81/a2 + c5 **PASS**; hatch `a0` density still **GAP** (SVG fill:none)
+- [ ] Hatch fill density parity vs vendor Engrave (optional for ungating if outline-only jobs OK)
 - [ ] CI green on the branch that flips the gates
+- [ ] Explicit Cyrus OK to ungate (incl. 0% Start) — **do not flip without it**
 
 ### Panel / shop (IRL — Cyrus)
 
