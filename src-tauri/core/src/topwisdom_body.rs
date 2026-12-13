@@ -861,7 +861,7 @@ pub fn encode_rel_polyline(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) 
     encode_path_ops(&polyline_path_ops(start, pts, flag20))
 }
 
-/// Horizontal (or general) hatch segment: `0x80` start + `0xa0` end (Tzoutput fill).
+/// One hatch scanline: `0x80` start + `0xa0` end (absolute µm).
 pub fn hatch_segment_ops(x0: i64, y0: i64, x1: i64, y1: i64) -> [PathOp; 2] {
     [
         PathOp::AbsXy { x: x0, y: y0 },
@@ -869,10 +869,26 @@ pub fn hatch_segment_ops(x0: i64, y0: i64, x1: i64, y1: i64) -> [PathOp; 2] {
     ]
 }
 
+/// Engrave / fill hatch (`base-rectnagle-engrave` + Tzoutput layer B).
+///
+/// First scanline: `80` + pad `82 00 00` + `a0`. Later lines: `80` + `a0` only.
+/// Horizontal segs are stored L→R (AutoLaser X-unidirectional).
 pub fn hatch_path_ops(segs: &[(i64, i64, i64, i64)]) -> Vec<PathOp> {
-    segs.iter()
-        .flat_map(|&(x0, y0, x1, y1)| hatch_segment_ops(x0, y0, x1, y1))
-        .collect()
+    let mut out = Vec::with_capacity(segs.len() * 3);
+    for (i, &(mut x0, y0, mut x1, y1)) in segs.iter().enumerate() {
+        if y0 == y1 && x0 > x1 {
+            std::mem::swap(&mut x0, &mut x1);
+        }
+        out.push(PathOp::AbsXy { x: x0, y: y0 });
+        if i == 0 {
+            out.push(PathOp::RelX {
+                dx: 0,
+                flag20: false,
+            });
+        }
+        out.push(PathOp::PairA0 { a: x1, b: y1 });
+    }
+    out
 }
 
 /// Walk Abs/Rel/`0xa0` ops into absolute µm.

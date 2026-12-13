@@ -226,6 +226,20 @@ pub fn cut_params_from_layer_smin_smax(s_min: f64, s_max: f64, f_mm_min: f64) ->
     cut
 }
 
+/// Engrave / hatch layer: same power map as Cut, but **both** `c5` slots = speed µm/s
+/// (`base-rectnagle-engrave.out`: 300000/300000 at 300 mm/s).
+pub fn engrave_params_from_layer_smin_smax(
+    s_min: f64,
+    s_max: f64,
+    f_mm_min: f64,
+) -> ScaffoldCutParams {
+    let mut cut = cut_params_from_layer_smin_smax(s_min, s_max, f_mm_min);
+    if cut.feed_sub2 > 0 {
+        cut.feed_sub4 = cut.feed_sub2;
+    }
+    cut
+}
+
 struct LayerAcc {
     geom: Vec<CanvasGeom>,
     poly: Vec<(f64, f64)>,
@@ -291,15 +305,13 @@ impl LayerAcc {
         let engrave = self.has_hatch();
         let s_max = self.s_max.unwrap_or(self.max_s);
         let s_min = self.s_min.unwrap_or(s_max);
-        // Cut: sub4 stays VENDOR_CUT_FEED_SUB4. Engrave vendor uses both c5 slots =
-        // speed µm/s — deferred (hatch secondary; isolated G1 horizontals are hatch).
+        let cut = if engrave {
+            engrave_params_from_layer_smin_smax(s_min, s_max, self.max_f)
+        } else {
+            cut_params_from_layer_smin_smax(s_min, s_max, self.max_f)
+        };
         Some(CanvasLayer {
-            header: path_layer_header_at(
-                layer_id_0,
-                rank,
-                engrave,
-                cut_params_from_layer_smin_smax(s_min, s_max, self.max_f),
-            ),
+            header: path_layer_header_at(layer_id_0, rank, engrave, cut),
             geom: self.geom,
         })
     }
@@ -566,12 +578,19 @@ mod tests {
 
     #[test]
     fn hatch_ops_are_abs_then_a0() {
-        let ops = hatch_path_ops(&[(1000, 2000, 5000, 2000)]);
+        let ops = hatch_path_ops(&[(1000, 2000, 5000, 2000), (5000, 2050, 1000, 2050)]);
         assert_eq!(
             ops,
             vec![
                 PathOp::AbsXy { x: 1000, y: 2000 },
+                PathOp::RelX {
+                    dx: 0,
+                    flag20: false
+                },
                 PathOp::PairA0 { a: 5000, b: 2000 },
+                // second line forced L→R
+                PathOp::AbsXy { x: 1000, y: 2050 },
+                PathOp::PairA0 { a: 5000, b: 2050 },
             ]
         );
     }
@@ -711,14 +730,17 @@ mod tests {
 
     #[test]
     fn gcode_layer_marker_smin_smax_drives_c0_min_max() {
+        // L-shape so this stays Cut (lone horizontal G1 → hatch/Engrave).
         let lines = [
             ";KB_TW_LAYER=0 sub=-1 sMin=30 sMax=50",
             "G0 X0 Y0",
             "G1 X10 Y0 S50 F3000",
+            "G1 X10 Y5 S50 F3000",
         ]
         .map(str::to_string);
         let parsed = canvas_layers_from_gcode(&lines).expect("parse");
         assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].header.cd_sub, 0);
         let c = &parsed[0].header.cut;
         assert_eq!(c.power_14bit, per_mille_to_14bit(300) as i64);
         assert_eq!(c.power_14bit_ch2, Some(per_mille_to_14bit(500) as i64));
@@ -733,12 +755,15 @@ mod tests {
             ";KB_TW_LAYER=0 sub=-1",
             "G0 X0 Y0",
             "G1 X10 Y0 S20 F1000",
+            "G1 X10 Y4 S20 F1000",
             ";KB_TW_LAYER=2 sub=-1",
             "G0 X0 Y12",
             "G1 X8 Y12 S30 F2000",
+            "G1 X8 Y16 S30 F2000",
             ";KB_TW_LAYER=5 sub=0",
             "G0 X0 Y20",
             "G1 X5 Y20 S10 F500",
+            "G1 X5 Y24 S10 F500",
         ]
         .map(str::to_string);
         let parsed = canvas_layers_from_gcode(&lines).expect("parse");
@@ -786,10 +811,14 @@ mod tests {
             [CanvasGeom::Hatch { segs_mm }] => assert_eq!(segs_mm.len(), 3),
             other => panic!("expected one coalesced hatch, got {other:?}"),
         }
+        assert_eq!(layers[0].header.cd_sub, 2);
+        assert_eq!(layers[0].header.cut.feed_sub2, 16_667); // 1000 mm/min
+        assert_eq!(layers[0].header.cut.feed_sub4, 16_667); // Engrave dual c5
         let bytes = build_save_out_from_gcode(&fill, "FILL").expect("emit");
         let f = crate::topwisdom::decode(&bytes).expect("decode");
         let n_a0 = f.body.iter().filter(|&&b| b == op::OFFSET).count();
         assert_eq!(n_a0, 3);
+        assert!(f.body.windows(3).any(|w| w == [0xCD, 0x01, 0x02]));
 
         let outline = [
             "G0 X0 Y0",
@@ -1059,6 +1088,42 @@ mod tests {
         assert_eq!(ys[0], 50);
         assert_eq!(*ys.last().unwrap(), 50_000);
         assert!(ys.windows(2).all(|w| w[1] - w[0] == 50));
+    }
+
+    #[test]
+    fn kb_save_engrave_100x50_matches_vendor_path_and_dual_c5() {
+        // Cyrus Engrave: 300 mm/s, X uni, 0.050 mm, 20–40 %. Same segs as vendor file.
+        let mut lines = vec![
+            ";KB_OUT=ENGRAVE".into(),
+            ";KB_TW_LAYER=8 sub=-1 sMin=20 sMax=40".into(),
+        ];
+        let mut y = 0.0;
+        while y <= 50.0 + 1e-9 {
+            lines.push(format!("G0 X0 Y{y:.3}"));
+            lines.push(format!("G1 X100 Y{y:.3} S40 F18000"));
+            y += 0.05;
+        }
+        let bytes = build_save_out_from_gcode(&lines, "ENGRAVE").expect("emit");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        assert!(f.body.windows(3).any(|w| w == [0xCD, 0x01, 0x02]));
+        let (c5, c0) = walk_c5_c0(&f.body);
+        assert!(c5.iter().any(|&(s, v)| s == 2 && v == 300_000), "{c5:?}");
+        assert!(c5.iter().any(|&(s, v)| s == 4 && v == 300_000), "{c5:?}");
+        // 20%/40% — vendor 3276/6553; our rounder is ±1 LSB on 20%.
+        let pmin = c0.iter().find(|&&(id, _)| id == 1).map(|c| c.1).unwrap();
+        let pmax = c0.iter().find(|&&(id, _)| id == 2).map(|c| c.1).unwrap();
+        assert!((pmin - 3276).abs() <= 1, "pmin={pmin}");
+        assert!((pmax - 6553).abs() <= 1, "pmax={pmax}");
+
+        let path0 = first_path_offset(&f.body).expect("path");
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
+        let vendor = topwisdom::decode(&rect_fixture("base-rectnagle-engrave.out")).unwrap();
+        let v0 = first_path_offset(&vendor.body).unwrap();
+        let vend = vendor.body.len() - BODY_SECTION_END.len();
+        let vops = decode_path_ops(&vendor.body[v0..vend]).expect("vops");
+        assert_eq!(ops, vops, "Engrave Save path ops must match vendor hatch");
+        assert_eq!(&f.body[path0..end], &vendor.body[v0..vend]);
     }
 
     #[test]
