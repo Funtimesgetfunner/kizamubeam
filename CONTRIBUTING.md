@@ -119,6 +119,14 @@ A PR can be useful even if it is not ready to merge. Feel free to mark it as a d
 
 Thank you for contributing!
 
+## TopWisdom / TL-410 (this fork)
+
+Work on `topwisdom` lives on branch `topwisdom-tl410`. Pointers:
+
+- Protocol notes + sample ask: [Funtimesgetfunner/tl410-protocol](https://github.com/Funtimesgetfunner/tl410-protocol) ([CONTRIBUTING](https://github.com/Funtimesgetfunner/tl410-protocol/blob/main/CONTRIBUTING.md))
+- Upstream PR draft: [`docs/TOPWISDOM-UPSTREAM.md`](docs/TOPWISDOM-UPSTREAM.md)
+- **Start stays disabled** until non-rect AutoLaser `.out` path encoding is proven (circle/triangle fixtures). Frame / upload-without-Start remain.
+
 ## Credits
 
 Every kind of contribution is credited, not only code. The [Contributors section of the README](README.md#contributors) is maintained with [all-contributors](https://allcontributors.org) and also lists translations, testing on real machines, bug reports and ideas.

@@ -105,7 +105,7 @@ export function importTopWisdomOut(raw: Uint8Array, bedW: number, bedH: number):
     assets: {},
     texts: [],
     notes: [
-      t('TopWisdom-.out „{name}“: {w} × {h} mm (Extents). Polyline-Geometrie steckt nicht in der Datei — Rechteck für Rahmen/Start.', {
+      t('TopWisdom-.out „{name}“: {w} × {h} mm (Extents). Polyline-Geometrie steckt nicht in der Datei — Rechteck nur für Rahmen / Speichern (Start deaktiviert).', {
         name: info.filename,
         w: w.toFixed(2).replace(/\.?0+$/, ''),
         h: h.toFixed(2).replace(/\.?0+$/, ''),
