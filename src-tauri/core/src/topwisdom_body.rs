@@ -93,6 +93,8 @@ pub mod op {
     pub const OFFSET: u8 = 0xa0;
     /// Flag bit; a flagged move shares `0xc0` with a parameter record.
     pub const FLAG_BIT: u8 = 0x40;
+    /// Path “cut” bit on compact moves in the circle+triangle sample (`0x81`→`0xa1`).
+    pub const PATH_FLAG_20: u8 = 0x20;
     /// Parameter record family — 4 bytes: `op id vhi vlo`.
     pub const PARAM: u8 = 0xc0;
     /// Power, 14-bit scale (full scale `0x3fff`).
@@ -605,12 +607,195 @@ pub fn apply_scaffold_cut_params(body: &mut [u8], cut: ScaffoldCutParams) {
     }
 }
 
+/// One path record from AutoLaser circle/triangle `.out` (see FORMAT-out §4F).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathOp {
+    /// `0x80` + two 35-bit fields (absolute XY, µm).
+    AbsXy { x: i64, y: i64 },
+    /// `0x81` / `0xa1` + two 14-bit fields (relative XY). `flag20` → `0xa1`.
+    RelXy { dx: i64, dy: i64, flag20: bool },
+    /// `0x82` / `0xa2` + 14-bit X (relative).
+    RelX { dx: i64, flag20: bool },
+    /// `0x83` / `0xa3` + 14-bit Y (relative).
+    RelY { dy: i64, flag20: bool },
+    /// `0xa0` + two 35-bit fields (11 B hatch/pair form in this sample).
+    PairA0 { a: i64, b: i64 },
+}
+
+/// Encode one [`PathOp`] (writer sketch; not on the default job path).
+pub fn encode_path_op(op: PathOp) -> Vec<u8> {
+    match op {
+        PathOp::AbsXy { x, y } => {
+            let mut o = vec![self::op::MOVE_FULL];
+            o.extend_from_slice(&encode_5x7(x));
+            o.extend_from_slice(&encode_5x7(y));
+            o
+        }
+        PathOp::RelXy { dx, dy, flag20 } => {
+            let mut o = vec![self::op::MOVE_XY_SHORT | if flag20 { self::op::PATH_FLAG_20 } else { 0 }];
+            o.extend_from_slice(&encode_2x7(dx));
+            o.extend_from_slice(&encode_2x7(dy));
+            o
+        }
+        PathOp::RelX { dx, flag20 } => {
+            let mut o = vec![self::op::MOVE_X_SHORT | if flag20 { self::op::PATH_FLAG_20 } else { 0 }];
+            o.extend_from_slice(&encode_2x7(dx));
+            o
+        }
+        PathOp::RelY { dy, flag20 } => {
+            let mut o = vec![self::op::MOVE_Y_SHORT | if flag20 { self::op::PATH_FLAG_20 } else { 0 }];
+            o.extend_from_slice(&encode_2x7(dy));
+            o
+        }
+        PathOp::PairA0 { a, b } => {
+            let mut o = vec![self::op::OFFSET];
+            o.extend_from_slice(&encode_5x7(a));
+            o.extend_from_slice(&encode_5x7(b));
+            o
+        }
+    }
+}
+
+/// Decode a contiguous path slice. Must consume `buf` fully.
+pub fn decode_path_ops(buf: &[u8]) -> Result<Vec<PathOp>, String> {
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < buf.len() {
+        let code = buf[i];
+        let rec = match code {
+            self::op::MOVE_FULL if i + 11 <= buf.len() => {
+                let x = decode_5x7(&buf[i + 1..i + 6]).ok_or("bad 0x80 x")?;
+                let y = decode_5x7(&buf[i + 6..i + 11]).ok_or("bad 0x80 y")?;
+                i += 11;
+                PathOp::AbsXy { x, y }
+            }
+            self::op::OFFSET if i + 11 <= buf.len() => {
+                let a = decode_5x7(&buf[i + 1..i + 6]).ok_or("bad 0xa0 a")?;
+                let b = decode_5x7(&buf[i + 6..i + 11]).ok_or("bad 0xa0 b")?;
+                i += 11;
+                PathOp::PairA0 { a, b }
+            }
+            x if x == self::op::MOVE_XY_SHORT || x == (self::op::MOVE_XY_SHORT | self::op::PATH_FLAG_20) => {
+                if i + 5 > buf.len() {
+                    return Err("short 0x81/a1".into());
+                }
+                let dx = decode_2x7(&buf[i + 1..i + 3]).ok_or("bad xy dx")?;
+                let dy = decode_2x7(&buf[i + 3..i + 5]).ok_or("bad xy dy")?;
+                i += 5;
+                PathOp::RelXy {
+                    dx,
+                    dy,
+                    flag20: x & self::op::PATH_FLAG_20 != 0,
+                }
+            }
+            x if x == self::op::MOVE_X_SHORT || x == (self::op::MOVE_X_SHORT | self::op::PATH_FLAG_20) => {
+                if i + 3 > buf.len() {
+                    return Err("short 0x82/a2".into());
+                }
+                let dx = decode_2x7(&buf[i + 1..i + 3]).ok_or("bad x dx")?;
+                i += 3;
+                PathOp::RelX {
+                    dx,
+                    flag20: x & self::op::PATH_FLAG_20 != 0,
+                }
+            }
+            x if x == self::op::MOVE_Y_SHORT || x == (self::op::MOVE_Y_SHORT | self::op::PATH_FLAG_20) => {
+                if i + 3 > buf.len() {
+                    return Err("short 0x83/a3".into());
+                }
+                let dy = decode_2x7(&buf[i + 1..i + 3]).ok_or("bad y dy")?;
+                i += 3;
+                PathOp::RelY {
+                    dy,
+                    flag20: x & self::op::PATH_FLAG_20 != 0,
+                }
+            }
+            other => {
+                return Err(format!(
+                    "path decode stop at 0x{i:x} opcode 0x{other:02x} leftover {}",
+                    buf.len() - i
+                ));
+            }
+        };
+        out.push(rec);
+    }
+    Ok(out)
+}
+
+pub fn encode_path_ops(ops: &[PathOp]) -> Vec<u8> {
+    ops.iter().flat_map(|o| encode_path_op(*o)).collect()
+}
+
+/// Relative polyline after an absolute start (vendor emits `0x82 00 00` next).
+///
+/// `pts` are absolute µm after the start point (not including start). `flag20`
+/// is applied to compact steps (circle uses `true` → `0xa1`).
+pub fn encode_rel_polyline(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) -> Vec<u8> {
+    let mut ops = vec![
+        PathOp::AbsXy {
+            x: start.0,
+            y: start.1,
+        },
+        PathOp::RelX {
+            dx: 0,
+            flag20: false,
+        },
+    ];
+    let mut cur = start;
+    for &p in pts {
+        let dx = p.0 - cur.0;
+        let dy = p.1 - cur.1;
+        if dx == 0 && dy == 0 {
+            cur = p;
+            continue;
+        }
+        if dy == 0 {
+            ops.push(PathOp::RelX { dx, flag20 });
+        } else if dx == 0 {
+            ops.push(PathOp::RelY { dy, flag20 });
+        } else {
+            ops.push(PathOp::RelXy { dx, dy, flag20 });
+        }
+        cur = p;
+    }
+    encode_path_ops(&ops)
+}
+
+/// Walk Abs/Rel ops into absolute µm ( PairA0 skipped ).
+pub fn reconstruct_path_xy(ops: &[PathOp]) -> Vec<(i64, i64)> {
+    let mut x = 0i64;
+    let mut y = 0i64;
+    let mut out = Vec::new();
+    for op in ops {
+        match *op {
+            PathOp::AbsXy { x: ax, y: ay } => {
+                x = ax;
+                y = ay;
+                out.push((x, y));
+            }
+            PathOp::RelXy { dx, dy, .. } => {
+                x += dx;
+                y += dy;
+                out.push((x, y));
+            }
+            PathOp::RelX { dx, .. } => {
+                x += dx;
+                out.push((x, y));
+            }
+            PathOp::RelY { dy, .. } => {
+                y += dy;
+                out.push((x, y));
+            }
+            PathOp::PairA0 { .. } => {}
+        }
+    }
+    out
+}
+
 /// Insert absolute path moves just before the body `e2 02` section end (if present).
 ///
-/// **Not used by the default job path.** Live panel Range on scaffold SMOKE
-/// (extents-only, matching AutoLaser fixtures) is validated; fixture `.out`
-/// bodies do not carry `0x80`–`0x83` polylines (bytes that look like those
-/// opcodes sit inside `c0`/padding). Keep this helper for experiments only.
+/// **Not used by the default job path.** Prefer [`encode_rel_polyline`] / [`PathOp`]
+/// against the circle-triangle fixture. Keep this helper for experiments only.
 pub fn insert_path_moves_before_section_end(body: &mut Vec<u8>, pts_mm: &[(f64, f64)]) {
     if pts_mm.is_empty() {
         return;
@@ -631,7 +816,7 @@ pub fn insert_path_moves_before_section_end(body: &mut Vec<u8>, pts_mm: &[(f64, 
 /// Geometry = ±extents for `width_mm` × `height_mm` (panel Range / preview —
 /// live-validated on TL-410C with scaffold SMOKE). Power/feed start at zero;
 /// optional [`ScaffoldCutParams`] overlay layer S/F. No path-move injection
-/// (fixtures + Range use extents only).
+/// (rect Range uses extents; circle/triangle writer is a separate sketch).
 pub fn build_centred_job_out(
     filename: &str,
     width_mm: f64,
@@ -1447,6 +1632,60 @@ mod tests {
             Some(48),
             "must not look like extents-only rect scaffold"
         );
+    }
+
+    fn circle_triangle_body() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tl410-protocol/ground-truth/circle-triangle/Tzoutput.out"
+        );
+        crate::topwisdom::decode(&std::fs::read(p).expect("fixture"))
+            .expect("decode")
+            .body
+    }
+
+    #[test]
+    fn path_writer_roundtrips_vendor_circle_slice() {
+        let body = circle_triangle_body();
+        let slice = &body[0x14B..0x519];
+        let ops = decode_path_ops(slice).expect("decode circle");
+        assert_eq!(encode_path_ops(&ops), slice);
+        let pts = reconstruct_path_xy(&ops);
+        assert_eq!(pts[0], (72_612, 36_306));
+        assert_eq!(pts.last().copied(), Some((72_612, 36_306)));
+        let after_lead: Vec<_> = pts.iter().skip(2).copied().collect();
+        let mx: i64 = after_lead.iter().map(|p| p.0).sum::<i64>() / after_lead.len() as i64;
+        let my: i64 = after_lead.iter().map(|p| p.1).sum::<i64>() / after_lead.len() as i64;
+        assert!((mx - 36_306).abs() < 5);
+        assert!((my - 36_306).abs() < 5);
+        let dry = encode_rel_polyline(pts[0], &after_lead, true);
+        assert_eq!(dry, slice, "dry circle encode must match vendor bytes");
+    }
+
+    #[test]
+    fn path_writer_roundtrips_vendor_triangle_layer() {
+        let body = circle_triangle_body();
+        let slice = &body[0x569..0x5498];
+        let ops = decode_path_ops(slice).expect("decode layer2");
+        assert_eq!(encode_path_ops(&ops), slice);
+        assert!(ops.iter().any(|o| matches!(
+            o,
+            PathOp::RelX {
+                flag20: true,
+                ..
+            }
+        )));
+        assert!(ops.iter().any(|o| matches!(o, PathOp::PairA0 { .. })));
+        let n80 = ops
+            .iter()
+            .filter(|o| matches!(o, PathOp::AbsXy { .. }))
+            .count();
+        let na0 = ops
+            .iter()
+            .filter(|o| matches!(o, PathOp::PairA0 { .. }))
+            .count();
+        assert_eq!(n80, 870);
+        assert_eq!(na0, 870);
     }
 
     #[test]
