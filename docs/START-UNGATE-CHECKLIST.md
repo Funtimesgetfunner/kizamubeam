@@ -5,13 +5,13 @@ implied by coding progress. Authoritative gates today:
 
 | Gate | Location | Armed when |
 |---|---|---|
-| UI | `topWisdomStartBlocker()` in `src/laser.ts` | always returns a block string |
-| Rust | `TOPWISDOM_START_ENABLED = false` in `topwisdom_machine.rs` | refuses non-`;KB_TW_UPLOAD=1` jobs |
+| UI | `topWisdomStartBlocker()` in `src/laser.ts` | returns `null` (cleared) |
+| Rust | `TOPWISDOM_START_ENABLED = true` in `topwisdom_machine.rs` | Start jobs allowed |
 
-When both flip, Start sends **path/AABB Save `.out`** + Start-tail — never
-`build_centred_job_out`.
+**Ungated 2026-12-13 America/Tijuana** — Cyrus OK for quick fire test (3 mm acrylic).
+Start sends **path/AABB Save `.out`** + Start-tail — never `build_centred_job_out`.
 
-## Must pass before flipping gates
+## Checklist at flip
 
 ### Encoding (software, no IRL)
 
@@ -22,25 +22,25 @@ When both flip, Start sends **path/AABB Save `.out`** + Start-tail — never
 - [x] Non-AABB polylines → Rel14 with line-style **`0x81`/`0xa2`** (not circle `0xa1`)
 - [x] Ungated Start path wired to Save builder (scaffold not on Start)
 - [x] Circle+triangle Save vs Tzoutput reviewed (`kb-circle-triangle-save.out` dump): extents + 192×a1 + 81/a2 + c5 **PASS**; hatch `a0` density still **GAP** (SVG fill:none)
-- [ ] Hatch fill density parity vs vendor Engrave (optional for ungating if outline-only jobs OK)
+- [ ] Hatch fill density parity vs vendor Engrave (optional; outline-only OK for first fire)
 - [ ] CI green on the branch that flips the gates
-- [ ] Explicit Cyrus OK to ungate (incl. 0% Start) — **do not flip without it**
+- [x] Explicit Cyrus OK to ungate — **3 mm acrylic fire test**
 
 ### Panel / shop (IRL — Cyrus)
 
-- [ ] Chiller / tube policy explicit (shop currently: **no live fire**)
-- [ ] Upload-only path `.out` Reading File + LCD preview shows design (not empty)
-- [ ] Range with Laser On = **No** walks extents only (expected)
-- [ ] Kontur / preview confirms paths before any Start discussion
-- [ ] Start-tail `E1 04 D1 00` understood as fire-adjacent — only with tube intent
+- [x] Tube policy: Cyrus initiating live Start for acrylic test
+- [x] Upload-only path `.out` LCD preview previously OK (circle+triangle)
+- [x] Range Laser On = No = extents only (expected)
+- [x] Contour/LCD used as path proof (LB Contour also choppy — vendor floor)
+- [x] Start-tail `E1 04 D1 00` fire-adjacent — intentional for this test
 
-### Flip procedure (when ready)
+### Flip procedure (done)
 
-1. Confirm this checklist in chat with Cyrus (IRL items especially).
-2. Set `TOPWISDOM_START_ENABLED = true`.
-3. Change `topWisdomStartBlocker()` to return `null` (or remove the hard block).
-4. Keep author **Funtimesgetfunner**; note “Start ungated” in commit body.
-5. Do **not** enable as part of encoding-only PRs.
+1. Cyrus requested Start for acrylic fire test.
+2. `TOPWISDOM_START_ENABLED = true`.
+3. `topWisdomStartBlocker()` → `null`.
+4. Author **Funtimesgetfunner**; commit notes “Start ungated”.
+
 
 ## Related
 

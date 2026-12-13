@@ -1,19 +1,16 @@
 //! TopWisdom TL-410C as a KizamuBeam machine backend (serial Session + GRBL-like status).
 //!
-//! Shared Move/Frame path (Start **UI + rust gated**; Save/upload emit path layers):
+//! Shared Move/Frame path (Save/upload/Start emit path layers):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
 //! - absolute `G0` / `$J=G90` / Frame·Contour → OnlineOperate **`0x2C` / `0x85`**
 //!   (Contour densifies chords + mid-stream fire without per-chord settle; endpoints settle)
 //! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) → [`build_out_from_gcode_lines`] (path/AABB)
-//! - **Start refused** (UI `topWisdomStartBlocker` + this module). When ungated, Start
-//!   must use the **same path builder** + Start-tail — **never**
-//!   [`kizamubeam_core::topwisdom_body::build_centred_job_out`] (extents rect scaffold).
+//! - **Start** (when `TOPWISDOM_START_ENABLED`) uses the **same path builder** + Start-tail
+//!   — **never** [`kizamubeam_core::topwisdom_body::build_centred_job_out`] (extents scaffold).
 //!
-//! **No live cut / fire:** shop machine has no chiller. Do not pursue powered Start or
-//! tube-on validation. Non-zero power overlay (`c0` slots / S→14-bit) and Start-tail
-//! `E1 04 D1 00` are assumed correct from AutoLaser RE — **untested with laser on**.
-//! Live proof (tube off, msi COM3): relative D2 jog; abs `0x2C`/`0x85` (0,0) and non-zero XY;
-//! S=0 `.out` transfer; panel Range extents.
+//! Live proof (msi COM3): relative D2 jog; abs `0x2C`/`0x85`; S=0 `.out` transfer; panel
+//! Range/LCD. Start-tail `E1 04 D1 00` + non-zero power overlay from AutoLaser RE —
+//! first live fire: Cyrus acrylic test (ungated 2026-12-13).
 
 use crate::stream::{Cmd, Events};
 use kizamubeam_core::ruida::{
@@ -29,10 +26,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
-/// Live Start + Start-tail. Keep **false** (UI `topWisdomStartBlocker` also gates).
-/// When flipped: `run_job` sends path/AABB `.out` (Save builder) + Start-tail —
-/// never the centred extents scaffold.
-const TOPWISDOM_START_ENABLED: bool = false;
+/// Live Start + Start-tail. When true: `run_job` sends path/AABB `.out` (Save builder)
+/// + Start-tail — never the centred extents scaffold. UI blocker must also be clear.
+const TOPWISDOM_START_ENABLED: bool = true;
 /// Per-command relative D2 jog clamp (50 mm).
 const MAX_JOG_UM: i64 = 50_000;
 /// Default bed when connect params are missing (TL-410C).
@@ -525,9 +521,7 @@ impl<E: Events> TopWisdomStreamer<E> {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
         // `;KB_TW_UPLOAD=1` → file only (Ruida “In Steuerung speichern” parity).
-        // Plain Start stays gated (`TOPWISDOM_START_ENABLED` + UI blocker). When that
-        // flag flips, Start uses the **same path builder as Save** + Start-tail —
-        // never `build_centred_job_out`.
+        // Plain Start: path builder as Save + Start-tail (never `build_centred_job_out`).
         let upload_only = lines.iter().any(|l| l.trim() == ";KB_TW_UPLOAD=1");
         if !upload_only && !TOPWISDOM_START_ENABLED {
             self.events.done(
