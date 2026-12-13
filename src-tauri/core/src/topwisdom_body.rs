@@ -567,28 +567,46 @@ pub fn sanitize_scaffold_cut_params(body: &mut [u8]) {
 ///
 /// Default job path keeps these at zero (safe). Pass non-zero only when the
 /// caller intentionally maps layer S/F into the scaffold `c0`/`c5` slots.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScaffoldCutParams {
     /// 14-bit power written into `c0` ids 1/2/0x15..=0x18 (0 = off).
     /// Non-zero values match AutoLaser scale; **untested with tube on** (no chiller).
+    /// Ids 1 / 0x15 / 0x17 use this value; ids 2 / 0x16 / 0x18 use
+    /// [`Self::power_14bit_ch2`] when `Some`.
     pub power_14bit: i64,
+    /// Alternate 14-bit power for `c0` ids 2 / 0x16 / 0x18 (`None` → same as
+    /// [`Self::power_14bit`]). Tzoutput layer A is 3276 / 4915 (20 % / 30 %).
+    pub power_14bit_ch2: Option<i64>,
     /// `c5` sub=2 value (0 = idle-ish / unset).
     pub feed_sub2: i64,
     /// `c5` sub=4 value (fixtures use 100000 ≈ 100 mm scale).
     pub feed_sub4: i64,
 }
 
+impl ScaffoldCutParams {
+    fn power_ch1(self) -> i64 {
+        self.power_14bit.clamp(0, 0x3FFF)
+    }
+
+    fn power_ch2(self) -> i64 {
+        self.power_14bit_ch2.unwrap_or(self.power_14bit).clamp(0, 0x3FFF)
+    }
+}
+
 /// Write cut params into existing `c0`/`c5` slots (structure must already exist).
 pub fn apply_scaffold_cut_params(body: &mut [u8], cut: ScaffoldCutParams) {
-    let pow = encode_2x7(cut.power_14bit.clamp(0, 0x3FFF));
+    let pow_a = encode_2x7(cut.power_ch1());
+    let pow_b = encode_2x7(cut.power_ch2());
     let f2 = encode_5x7(cut.feed_sub2);
     let f4 = encode_5x7(cut.feed_sub4);
     let mut i = 0;
     while i < body.len() {
         if body[i] == op::PARAM && i + 4 <= body.len() {
             let id = body[i + 1];
-            if matches!(id, 0x01 | 0x02 | 0x15 | 0x16 | 0x17 | 0x18) {
-                body[i + 2..i + 4].copy_from_slice(&pow);
+            if matches!(id, 0x01 | 0x15 | 0x17) {
+                body[i + 2..i + 4].copy_from_slice(&pow_a);
+            } else if matches!(id, 0x02 | 0x16 | 0x18) {
+                body[i + 2..i + 4].copy_from_slice(&pow_b);
             }
             i += 4;
             continue;
@@ -811,12 +829,198 @@ pub fn insert_path_moves_before_section_end(body: &mut Vec<u8>, pts_mm: &[(f64, 
     }
 }
 
+/// Body terminator after the last layer path (`e2 02 e0 00 d0` in Tzoutput).
+pub const BODY_SECTION_END: [u8; 5] = [0xE2, 0x02, 0xE0, 0x00, 0xD0];
+
+/// Per-layer `cd` / `e0 11` / `c5` / `c0` table (see FORMAT-out §4F).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerHeaderSpec {
+    /// `cd 01 <sub>` — scaffold layer A is `0`; Tzoutput layer B is `2`.
+    pub cd_sub: u8,
+    /// Eight bytes after `e0 11`.
+    pub e0_11: [u8; 8],
+    pub cut: ScaffoldCutParams,
+}
+
+/// Tzoutput layer A (circle outline): 100000 / 100000 feed, 20 % / 30 % power.
+pub fn tzoutput_layer_a_header() -> LayerHeaderSpec {
+    LayerHeaderSpec {
+        cd_sub: 0,
+        e0_11: [0x00, 0x01, 0x00, 0x7F, 0x00, 0x00, 0x00, 0x00],
+        cut: ScaffoldCutParams {
+            power_14bit: 3276,
+            power_14bit_ch2: Some(4915),
+            feed_sub2: 100_000,
+            feed_sub4: 100_000,
+        },
+    }
+}
+
+/// Tzoutput layer B (triangle + fill): 300000 / 300000 feed, 0 % / 20 % power.
+pub fn tzoutput_layer_b_header() -> LayerHeaderSpec {
+    LayerHeaderSpec {
+        cd_sub: 2,
+        e0_11: [0x00, 0x03, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x00],
+        cut: ScaffoldCutParams {
+            power_14bit: 0,
+            power_14bit_ch2: Some(3276),
+            feed_sub2: 300_000,
+            feed_sub4: 300_000,
+        },
+    }
+}
+
+/// `c0` id order matching AutoLaser rect / Tzoutput tables.
+pub fn encode_c0_power_table(cut: ScaffoldCutParams) -> Vec<u8> {
+    let a = encode_2x7(cut.power_ch1());
+    let b = encode_2x7(cut.power_ch2());
+    let z = encode_2x7(0);
+    let id4 = encode_2x7(128);
+    let mut o = Vec::with_capacity(12 * 4);
+    for (id, val) in [
+        (0x01u8, a),
+        (0x02, b),
+        (0x08, z),
+        (0x03, z),
+        (0x15, a),
+        (0x16, b),
+        (0x17, a),
+        (0x18, b),
+        (0x04, id4),
+        (0x05, z),
+        (0x06, z),
+        (0x09, z),
+    ] {
+        o.push(op::PARAM);
+        o.push(id);
+        o.extend_from_slice(&val);
+    }
+    o
+}
+
+/// Follow-on layer header: `e2 02` + `cd 01 <sub>` + `e0 11` + `c3 01 00` + feeds + `c0` table.
+pub fn encode_follow_on_layer_header(spec: &LayerHeaderSpec) -> Vec<u8> {
+    let mut o = vec![op::MARKER, 0x02, 0xCD, 0x01, spec.cd_sub, op::E_PARAM, 0x11];
+    o.extend_from_slice(&spec.e0_11);
+    o.extend_from_slice(&[op::FLAG_PARAM, 0x01, 0x00]);
+    o.extend(feed(0x02, spec.cut.feed_sub2));
+    o.extend(feed(0x04, spec.cut.feed_sub4));
+    o.extend(encode_c0_power_table(spec.cut));
+    o
+}
+
+fn patch_e0_11_payload(body: &mut [u8], payload: &[u8; 8]) -> Result<(), String> {
+    let at = body
+        .windows(2)
+        .position(|w| w == [op::E_PARAM, 0x11])
+        .ok_or_else(|| "no e0 11 in scaffold prefix".to_string())?;
+    if at + 10 > body.len() {
+        return Err("truncated e0 11".into());
+    }
+    body[at + 2..at + 10].copy_from_slice(payload);
+    Ok(())
+}
+
+fn patch_y_copy_before_e016(body: &mut [u8], y: i64) -> Result<(), String> {
+    // First `e0 16` is `e0 16 00` (keep reskinned +Y). Tzoutput's 28 µm
+    // mid-copy sits immediately before `e0 16 01`.
+    let at = body
+        .windows(3)
+        .position(|w| w == [op::E_PARAM, 0x16, 0x01])
+        .ok_or_else(|| "no e0 16 01 in scaffold prefix".to_string())?;
+    if at < 5 {
+        return Err("e0 16 01 too early".into());
+    }
+    body[at - 5..at].copy_from_slice(&encode_5x7(y));
+    Ok(())
+}
+
+/// Offset just after the first `c0 09 00 00` (end of layer-A cut table / start of path).
+pub fn first_path_offset(body: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + 4 <= body.len() {
+        if body[i] == op::PARAM && body[i + 1] == 0x09 && body[i + 2] == 0 && body[i + 3] == 0 {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Reskin + layer-A params, truncated before the first path opcode.
+pub fn build_two_layer_prefix(
+    width_mm: f64,
+    height_mm: f64,
+    layer_a: &LayerHeaderSpec,
+    y_extent_copy: Option<i64>,
+) -> Result<Vec<u8>, String> {
+    let fixture = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).map_err(|e| e.to_string())?;
+    let mut body = reskin_rect_scaffold(&fixture.body, width_mm, height_mm)
+        .map_err(|e| e.to_string())?;
+    if let Some(y) = y_extent_copy {
+        patch_y_copy_before_e016(&mut body, y)?;
+    }
+    sanitize_scaffold_cut_params(&mut body);
+    apply_scaffold_cut_params(&mut body, layer_a.cut);
+    patch_e0_11_payload(&mut body, &layer_a.e0_11)?;
+    let end = first_path_offset(&body).ok_or_else(|| "no c0 09 cut-table end".to_string())?;
+    body.truncate(end);
+    Ok(body)
+}
+
+/// Concatenate prefix + layer-A path + layer-B header + layer-B path + section end.
+pub fn assemble_two_layer_body(
+    prefix: &[u8],
+    layer_a_path: &[u8],
+    layer_b_header: &[u8],
+    layer_b_path: &[u8],
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(
+        prefix.len()
+            + layer_a_path.len()
+            + layer_b_header.len()
+            + layer_b_path.len()
+            + BODY_SECTION_END.len(),
+    );
+    body.extend_from_slice(prefix);
+    body.extend_from_slice(layer_a_path);
+    body.extend_from_slice(layer_b_header);
+    body.extend_from_slice(layer_b_path);
+    body.extend_from_slice(&BODY_SECTION_END);
+    body
+}
+
+/// Full two-layer on-disk `.out` (XOR). Default job path still uses
+/// [`build_centred_job_out`]; Start stays gated.
+pub fn build_two_layer_job_out(
+    filename: &str,
+    width_mm: f64,
+    height_mm: f64,
+    layer_a: LayerHeaderSpec,
+    layer_a_path: &[PathOp],
+    layer_b: LayerHeaderSpec,
+    layer_b_path: &[PathOp],
+    y_extent_copy: Option<i64>,
+) -> Result<Vec<u8>, String> {
+    let prefix = build_two_layer_prefix(width_mm, height_mm, &layer_a, y_extent_copy)?;
+    let body = assemble_two_layer_body(
+        &prefix,
+        &encode_path_ops(layer_a_path),
+        &encode_follow_on_layer_header(&layer_b),
+        &encode_path_ops(layer_b_path),
+    );
+    let name = crate::topwisdom::sanitize_out_filename(filename);
+    crate::topwisdom::OutFile::new(&name, body)
+        .to_bytes()
+        .map_err(|e| e.to_string())
+}
+
 /// Build an on-disk (XOR'd) centred job from the embedded AutoLaser rectangle scaffold.
 ///
 /// Geometry = ±extents for `width_mm` × `height_mm` (panel Range / preview —
 /// live-validated on TL-410C with scaffold SMOKE). Power/feed start at zero;
 /// optional [`ScaffoldCutParams`] overlay layer S/F. No path-move injection
-/// (rect Range uses extents; circle/triangle writer is a separate sketch).
+/// (rect Range uses extents; two-layer emit is [`build_two_layer_job_out`]).
 pub fn build_centred_job_out(
     filename: &str,
     width_mm: f64,
@@ -838,7 +1042,11 @@ pub fn build_centred_job_out_ex(
     let fixture = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).map_err(|e| e.to_string())?;
     let mut body = reskin_rect_scaffold(&fixture.body, w, h).map_err(|e| e.to_string())?;
     sanitize_scaffold_cut_params(&mut body);
-    if cut.power_14bit != 0 || cut.feed_sub2 != 0 || cut.feed_sub4 != 0 {
+    if cut.power_14bit != 0
+        || cut.power_14bit_ch2.is_some()
+        || cut.feed_sub2 != 0
+        || cut.feed_sub4 != 0
+    {
         apply_scaffold_cut_params(&mut body, cut);
     }
     let file = crate::topwisdom::OutFile::new(&name, body);
@@ -1523,6 +1731,7 @@ mod tests {
             &mut body,
             ScaffoldCutParams {
                 power_14bit: 3276,
+                power_14bit_ch2: None,
                 feed_sub2: 7000,
                 feed_sub4: 100_000,
             },
@@ -1686,6 +1895,91 @@ mod tests {
             .count();
         assert_eq!(n80, 870);
         assert_eq!(na0, 870);
+    }
+
+    fn assert_bytes_eq(got: &[u8], want: &[u8], label: &str) {
+        if got == want {
+            return;
+        }
+        let n = got.len().min(want.len());
+        let at = (0..n).find(|&i| got[i] != want[i]).unwrap_or(n);
+        panic!(
+            "{label}: len got={} want={} first mismatch 0x{at:x} got={:02x?} want={:02x?}",
+            got.len(),
+            want.len(),
+            &got[at.saturating_sub(2)..(at + 8).min(got.len())],
+            &want[at.saturating_sub(2)..(at + 8).min(want.len())],
+        );
+    }
+
+    fn tzoutput_on_disk() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tl410-protocol/ground-truth/circle-triangle/Tzoutput.out"
+        );
+        std::fs::read(p).expect("circle-triangle Tzoutput.out")
+    }
+
+    #[test]
+    fn two_layer_prefix_and_layer_b_header_match_tzoutput() {
+        let body = circle_triangle_body();
+        let prefix = build_two_layer_prefix(
+            72.612,
+            128.791,
+            &tzoutput_layer_a_header(),
+            Some(128_763),
+        )
+        .expect("prefix");
+        assert_bytes_eq(&prefix, &body[..0x14B], "layer-A header prefix");
+        let hdr = encode_follow_on_layer_header(&tzoutput_layer_b_header());
+        assert_bytes_eq(&hdr, &body[0x519..0x569], "layer-B header");
+        assert_eq!(hdr.len(), 80);
+    }
+
+    #[test]
+    fn two_layer_job_body_matches_tzoutput() {
+        let vendor = tzoutput_on_disk();
+        assert_eq!(vendor.len(), 21697);
+        let v = crate::topwisdom::decode(&vendor).expect("decode vendor");
+        let layer_a_ops = decode_path_ops(&v.body[0x14B..0x519]).expect("layer A");
+        let layer_b_ops = decode_path_ops(&v.body[0x569..0x5498]).expect("layer B");
+        let pts = reconstruct_path_xy(&layer_a_ops);
+        let after_lead: Vec<_> = pts.iter().skip(2).copied().collect();
+        let circle = encode_rel_polyline(pts[0], &after_lead, true);
+        assert_eq!(circle, encode_path_ops(&layer_a_ops));
+
+        let bytes = build_two_layer_job_out(
+            "Tzoutput",
+            72.612,
+            128.791,
+            tzoutput_layer_a_header(),
+            &layer_a_ops,
+            tzoutput_layer_b_header(),
+            &layer_b_ops,
+            Some(128_763),
+        )
+        .expect("emit");
+        let got = crate::topwisdom::decode(&bytes).expect("decode emit");
+        assert_bytes_eq(&got.body, &v.body, "two-layer body must match vendor");
+        assert_eq!(got.filename(), "Tzoutput");
+
+        // AutoLaser leaves `c5 00 00` in filename padding (bytes 0x1d..0x20).
+        // Our encoder NULs that slot; stamping it yields a full-file match.
+        let mut file = crate::topwisdom::OutFile::new("Tzoutput", got.body.clone());
+        file.header = v.header.clone();
+        file.trailer = v.trailer;
+        let stamped = file.to_bytes().expect("stamp");
+        assert_eq!(stamped, vendor, "XOR file with vendor header padding");
+        let raw_diff = bytes
+            .iter()
+            .zip(vendor.iter())
+            .filter(|(a, b)| a != b)
+            .count()
+            + bytes.len().abs_diff(vendor.len());
+        assert!(
+            raw_diff <= 8,
+            "unstamped emit should differ only in filename tail + checksum, got {raw_diff}"
+        );
     }
 
     #[test]
