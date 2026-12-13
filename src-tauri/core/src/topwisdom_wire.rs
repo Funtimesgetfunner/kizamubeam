@@ -312,6 +312,64 @@ pub fn encode_d1_00() -> [u8; 2] {
     [0xD1, 0x00]
 }
 
+/// Status query — OnlineOperate cmd 1/2 → logical `CE` (`FUN` status layout).
+pub fn encode_status_ce() -> [u8; 1] {
+    [0xCE]
+}
+
+/// Decode `CE` | aux u8 | 35-bit. No Idle/Running enum in the DLL.
+pub fn decode_status_ce(plain: &[u8]) -> Option<(u8, i64)> {
+    if plain.len() < 7 || plain[0] != 0xCE {
+        return None;
+    }
+    Some((plain[1], decode_5x7(&plain[2..7])?))
+}
+
+/// Two 7-bit digits for short `E1` args (clamp to 14-bit unsigned).
+pub fn encode_14bit_u16(v: u16) -> [u8; 2] {
+    let v = v.min(0x3FFF);
+    [((v >> 7) as u8) & 0x7F, (v as u8) & 0x7F]
+}
+
+/// OnlineOperate `0x3F` — `E1 00` + 14-bit duplicated (`FUN_18000a3f0`, 6 B).
+pub fn encode_e1_00(arg: u16) -> [u8; 6] {
+    let d = encode_14bit_u16(arg);
+    [0xE1, 0x00, d[0], d[1], d[0], d[1]]
+}
+
+/// OnlineOperate `0x3E` — `E1 01` + 14-bit (`FUN_18000a3d0`, 4 B).
+pub fn encode_e1_01(arg: u16) -> [u8; 4] {
+    let d = encode_14bit_u16(arg);
+    [0xE1, 0x01, d[0], d[1]]
+}
+
+/// OnlineOperate `0x40` — `E1 03` + 14-bit (`FUN_18000a440`, 4 B).
+pub fn encode_e1_03(arg: u16) -> [u8; 4] {
+    let d = encode_14bit_u16(arg);
+    [0xE1, 0x03, d[0], d[1]]
+}
+
+/// OnlineOperate `0x33` — `E1 08 CE` (`FUN_18000ad10`). Reply may include a bitmap.
+pub fn encode_e1_08_ce() -> [u8; 3] {
+    [0xE1, 0x08, 0xCE]
+}
+
+/// OnlineOperate `0x44` — `E1 09` (`FUN_18000a430`, 2 B).
+pub fn encode_e1_09() -> [u8; 2] {
+    [0xE1, 0x09]
+}
+
+/// OnlineOperate `0x4F` — `E1 0F` + 14-bit (`FUN_18000de10`, 4 B).
+pub fn encode_e1_0f(arg: u16) -> [u8; 4] {
+    let d = encode_14bit_u16(arg);
+    [0xE1, 0x0F, d[0], d[1]]
+}
+
+/// `D1 71`–`74` — OnlineOperate cmds `0x2E`–`0x31` (not Axis 原点).
+pub fn encode_d1_71_74(sub: u8) -> [u8; 2] {
+    [0xD1, sub]
+}
+
 /// Clear 50-byte ethernet file-frame header. Payload XOR is separate ([`encode_file_slice`]).
 ///
 /// **Unused** on the live COM3 driver — serial sends bare `.out` slices.
@@ -812,6 +870,17 @@ mod tests {
         assert_eq!(&h[21..24], b"OUT");
         assert_eq!(encode_e1_04_d1_00(), [0xE1, 0x04, 0xD1, 0x00]);
         assert_eq!(encode_d1_00(), [0xD1, 0x00]);
+        assert_eq!(encode_status_ce(), [0xCE]);
+        assert_eq!(encode_e1_00(0), [0xE1, 0x00, 0, 0, 0, 0]);
+        assert_eq!(encode_e1_01(1), [0xE1, 0x01, 0, 1]);
+        assert_eq!(encode_e1_03(0), [0xE1, 0x03, 0, 0]);
+        assert_eq!(encode_e1_08_ce(), [0xE1, 0x08, 0xCE]);
+        assert_eq!(encode_e1_09(), [0xE1, 0x09]);
+        assert_eq!(encode_e1_0f(0), [0xE1, 0x0F, 0, 0]);
+        assert_eq!(encode_d1_71_74(0x71), [0xD1, 0x71]);
+        let mut ce = vec![0xCE, 0x02];
+        ce.extend_from_slice(&encode_5x7(42));
+        assert_eq!(decode_status_ce(&ce), Some((2, 42)));
         assert_eq!(SERIAL_RAW_CHUNK, 0x2800);
         assert_eq!(FILE_CHUNK, 0x400);
     }

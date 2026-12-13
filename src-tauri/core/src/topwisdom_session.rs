@@ -5,11 +5,13 @@
 
 use crate::topwisdom_wire::{
     decode_axis_poll_reply, decode_axis_step_ack, decode_d4_value, decode_position_reply,
-    decode_version_reply, encode_axis_poll, encode_axis_step, encode_cmd6_xy, encode_cmd7_xy,
+    decode_status_ce, decode_version_reply, encode_axis_poll, encode_axis_step, encode_cmd6_xy,
+    encode_cmd7_xy,
     encode_cmd9_d5, encode_cmd9_d5_rel_xy, encode_cmd_0x2b, encode_connect_keepalive,
     encode_cmd_0x2c, encode_connect_param_reads, encode_d4_write, encode_disconnect,
-    encode_e1_04_d1_00, encode_job_pause, encode_job_resume, encode_job_stop, encode_soft_reset,
-    encode_read_position, encode_read_version, xor_frame, AxisPollUm, Cmd9D5, PositionUm,
+    encode_d4_read, encode_e1_04_d1_00, encode_job_pause, encode_job_resume, encode_job_stop,
+    encode_read_position, encode_read_version, encode_soft_reset, encode_status_ce, xor_frame,
+    AxisPollUm, Cmd9D5, PositionUm,
     SERIAL_CANCEL_CHUNK, SERIAL_RAW_CHUNK, STEP_AXIS_UNSAFE, STEP_AXIS_X, STEP_AXIS_Y,
     STEP_PARAM0_Y, XOR_KEY_DEFAULT,
 };
@@ -61,6 +63,52 @@ impl<T: TopWisdomTransport> Session<T> {
         self.read_settle = settle;
         self.exchange_timeout = exchange;
         self
+    }
+
+    pub fn xor_key(&self) -> u8 {
+        self.xor_key
+    }
+
+    pub fn set_xor_key(&mut self, key: u8) {
+        self.xor_key = key;
+    }
+
+    /// TX logical bytes (session XOR) and read at least `min_rx` (0 = TX-only drain).
+    pub fn exchange_logical(&mut self, logical: &[u8], min_rx: usize) -> Result<Vec<u8>, String> {
+        if !self.connected {
+            return Err("not connected".into());
+        }
+        self.exchange(logical, min_rx)
+    }
+
+    /// `CE` status (cmd 1/2). Returns (aux, 35-bit). Meaning of aux/value is live-RE.
+    pub fn read_status_ce(&mut self) -> Result<(u8, i64), String> {
+        if !self.connected {
+            return Err("not connected".into());
+        }
+        let rx = self.exchange(&encode_status_ce(), 7)?;
+        decode_status_ce(&rx).ok_or_else(|| {
+            format!(
+                "CE status: bad reply ({} bytes) {}",
+                rx.len(),
+                hex_preview(&rx)
+            )
+        })
+    }
+
+    /// `D4 00` parameter read (no write).
+    pub fn d4_read(&mut self, id: u16) -> Result<(u16, i64), String> {
+        if !self.connected {
+            return Err("not connected".into());
+        }
+        let rx = self.exchange(&encode_d4_read(id), 9)?;
+        decode_d4_value(&rx).ok_or_else(|| {
+            format!(
+                "D4 read 0x{id:X}: bad reply ({} bytes) {}",
+                rx.len(),
+                hex_preview(&rx)
+            )
+        })
     }
 
     pub fn is_connected(&self) -> bool {
