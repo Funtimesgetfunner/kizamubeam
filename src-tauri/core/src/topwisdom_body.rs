@@ -744,11 +744,40 @@ pub fn encode_path_ops(ops: &[PathOp]) -> Vec<u8> {
     ops.iter().flat_map(|o| encode_path_op(*o)).collect()
 }
 
+/// Signed 14-bit compact-move range (`0x81`/`0x82`/`0x83`). Wider steps restart
+/// with a new `0x80` (see [`polyline_path_ops`]).
+pub const REL14_LIMIT: i64 = 0x1FFF;
+
+fn push_compact_or_abs(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), flag20: bool) {
+    let dx = p.0 - cur.0;
+    let dy = p.1 - cur.1;
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    if dx.abs() > REL14_LIMIT || dy.abs() > REL14_LIMIT {
+        ops.push(PathOp::AbsXy { x: p.0, y: p.1 });
+        ops.push(PathOp::RelX {
+            dx: 0,
+            flag20: false,
+        });
+        *cur = p;
+        return;
+    }
+    if dy == 0 {
+        ops.push(PathOp::RelX { dx, flag20 });
+    } else if dx == 0 {
+        ops.push(PathOp::RelY { dy, flag20 });
+    } else {
+        ops.push(PathOp::RelXy { dx, dy, flag20 });
+    }
+    *cur = p;
+}
+
 /// Relative polyline after an absolute start (vendor emits `0x82 00 00` next).
 ///
 /// `pts` are absolute µm after the start point (not including start). `flag20`
 /// is applied to compact steps (circle uses `true` → `0xa1`).
-pub fn encode_rel_polyline(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) -> Vec<u8> {
+pub fn polyline_path_ops(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) -> Vec<PathOp> {
     let mut ops = vec![
         PathOp::AbsXy {
             x: start.0,
@@ -761,22 +790,28 @@ pub fn encode_rel_polyline(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) 
     ];
     let mut cur = start;
     for &p in pts {
-        let dx = p.0 - cur.0;
-        let dy = p.1 - cur.1;
-        if dx == 0 && dy == 0 {
-            cur = p;
-            continue;
-        }
-        if dy == 0 {
-            ops.push(PathOp::RelX { dx, flag20 });
-        } else if dx == 0 {
-            ops.push(PathOp::RelY { dy, flag20 });
-        } else {
-            ops.push(PathOp::RelXy { dx, dy, flag20 });
-        }
-        cur = p;
+        push_compact_or_abs(&mut ops, &mut cur, p, flag20);
     }
-    encode_path_ops(&ops)
+    ops
+}
+
+/// Bytes for [`polyline_path_ops`].
+pub fn encode_rel_polyline(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) -> Vec<u8> {
+    encode_path_ops(&polyline_path_ops(start, pts, flag20))
+}
+
+/// Horizontal (or general) hatch segment: `0x80` start + `0xa0` end (Tzoutput fill).
+pub fn hatch_segment_ops(x0: i64, y0: i64, x1: i64, y1: i64) -> [PathOp; 2] {
+    [
+        PathOp::AbsXy { x: x0, y: y0 },
+        PathOp::PairA0 { a: x1, b: y1 },
+    ]
+}
+
+pub fn hatch_path_ops(segs: &[(i64, i64, i64, i64)]) -> Vec<PathOp> {
+    segs.iter()
+        .flat_map(|&(x0, y0, x1, y1)| hatch_segment_ops(x0, y0, x1, y1))
+        .collect()
 }
 
 /// Walk Abs/Rel ops into absolute µm ( PairA0 skipped ).
@@ -968,6 +1003,30 @@ pub fn build_two_layer_prefix(
     Ok(body)
 }
 
+/// One path-bearing layer (header table + [`PathOp`] stream).
+#[derive(Debug, Clone, Copy)]
+pub struct PathLayer<'a> {
+    pub header: LayerHeaderSpec,
+    pub ops: &'a [PathOp],
+}
+
+/// Concatenate prefix + first path + optional follow-on headers/paths + section end.
+pub fn assemble_layered_body(prefix: &[u8], first_path: &[u8], rest: &[(LayerHeaderSpec, Vec<u8>)]) -> Vec<u8> {
+    let rest_len: usize = rest
+        .iter()
+        .map(|(h, p)| encode_follow_on_layer_header(h).len() + p.len())
+        .sum();
+    let mut body = Vec::with_capacity(prefix.len() + first_path.len() + rest_len + BODY_SECTION_END.len());
+    body.extend_from_slice(prefix);
+    body.extend_from_slice(first_path);
+    for (header, path) in rest {
+        body.extend(encode_follow_on_layer_header(header));
+        body.extend_from_slice(path);
+    }
+    body.extend_from_slice(&BODY_SECTION_END);
+    body
+}
+
 /// Concatenate prefix + layer-A path + layer-B header + layer-B path + section end.
 pub fn assemble_two_layer_body(
     prefix: &[u8],
@@ -990,8 +1049,34 @@ pub fn assemble_two_layer_body(
     body
 }
 
-/// Full two-layer on-disk `.out` (XOR). Default job path still uses
-/// [`build_centred_job_out`]; Start stays gated.
+/// On-disk XOR `.out` from one or more path layers. Start still uses
+/// [`build_centred_job_out`]. Power/feed come only from each layer's
+/// [`LayerHeaderSpec`] — pass zeros unless matching a vendor file.
+pub fn build_layered_job_out(
+    filename: &str,
+    width_mm: f64,
+    height_mm: f64,
+    layers: &[PathLayer<'_>],
+    y_extent_copy: Option<i64>,
+) -> Result<Vec<u8>, String> {
+    if layers.is_empty() {
+        return Err("need at least one path layer".into());
+    }
+    let prefix = build_two_layer_prefix(width_mm, height_mm, &layers[0].header, y_extent_copy)?;
+    let rest: Vec<(LayerHeaderSpec, Vec<u8>)> = layers
+        .iter()
+        .skip(1)
+        .map(|l| (l.header, encode_path_ops(l.ops)))
+        .collect();
+    let body = assemble_layered_body(&prefix, &encode_path_ops(layers[0].ops), &rest);
+    let name = crate::topwisdom::sanitize_out_filename(filename);
+    crate::topwisdom::OutFile::new(&name, body)
+        .to_bytes()
+        .map_err(|e| e.to_string())
+}
+
+/// Full two-layer on-disk `.out` (XOR). Wrapper over [`build_layered_job_out`].
+/// Default job path still uses [`build_centred_job_out`]; Start stays gated.
 pub fn build_two_layer_job_out(
     filename: &str,
     width_mm: f64,
@@ -1002,17 +1087,22 @@ pub fn build_two_layer_job_out(
     layer_b_path: &[PathOp],
     y_extent_copy: Option<i64>,
 ) -> Result<Vec<u8>, String> {
-    let prefix = build_two_layer_prefix(width_mm, height_mm, &layer_a, y_extent_copy)?;
-    let body = assemble_two_layer_body(
-        &prefix,
-        &encode_path_ops(layer_a_path),
-        &encode_follow_on_layer_header(&layer_b),
-        &encode_path_ops(layer_b_path),
-    );
-    let name = crate::topwisdom::sanitize_out_filename(filename);
-    crate::topwisdom::OutFile::new(&name, body)
-        .to_bytes()
-        .map_err(|e| e.to_string())
+    build_layered_job_out(
+        filename,
+        width_mm,
+        height_mm,
+        &[
+            PathLayer {
+                header: layer_a,
+                ops: layer_a_path,
+            },
+            PathLayer {
+                header: layer_b,
+                ops: layer_b_path,
+            },
+        ],
+        y_extent_copy,
+    )
 }
 
 /// Build an on-disk (XOR'd) centred job from the embedded AutoLaser rectangle scaffold.
