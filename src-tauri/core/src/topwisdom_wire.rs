@@ -338,6 +338,8 @@ pub fn encode_e1_00(arg: u16) -> [u8; 6] {
 }
 
 /// OnlineOperate `0x3E` — `E1 01` + 14-bit (`FUN_18000a3d0`, 4 B).
+/// **Do not send on a live controller.** COM3 smoke 2026-12-13: after this frame,
+/// `D1 12` went 0-byte and later writes failed (probe hung). Session/KB never TX this.
 pub fn encode_e1_01(arg: u16) -> [u8; 4] {
     let d = encode_14bit_u16(arg);
     [0xE1, 0x01, d[0], d[1]]
