@@ -115,7 +115,8 @@ jobs:
 
       - name: Build Windows NSIS (unsigned)
         # No TAURI_SIGNING_* / Apple / Authenticode env vars on purpose.
-        run: npm run tauri -- build -- --bundles nsis
+        # Pass --bundles to the Tauri CLI (not cargo): do not insert an extra "--".
+        run: npm run tauri -- build --bundles nsis
 
       - name: Locate installer
         id: artifact
