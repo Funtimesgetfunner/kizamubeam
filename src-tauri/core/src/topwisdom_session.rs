@@ -420,6 +420,9 @@ impl<T: TopWisdomTransport> Session<T> {
 
     /// Cmd `0x2C` — `C5`/`C0` + `84`/`85` + two 35-bit coords.
     /// `abs_mode=true` → opcode `0x85` absolute work µm (Home 0,0 live-proven; Move/Frame abs).
+    ///
+    /// Waits for a short RX (GetMsgAnswer tags inbound `85` as id 8) then drains stragglers.
+    /// Does **not** refresh the physical panel LCD — that UI only paints on panel key paths.
     pub fn cmd_0x2c(
         &mut self,
         lead_um: i64,
@@ -431,10 +434,28 @@ impl<T: TopWisdomTransport> Session<T> {
         if !self.connected {
             return Err("not connected".into());
         }
-        self.exchange(
+        // Prefer catching an `85…` completion/echo (≈1+10 B) when the board sends one.
+        let rx = self.exchange(
             &encode_cmd_0x2c(lead_um, speed_percent, abs_mode, x_um, y_um),
             1,
-        )
+        )?;
+        self.drain_rx();
+        Ok(rx)
+    }
+
+    /// Read leftover RX after a motion/online frame (non-fatal).
+    pub fn drain_rx(&mut self) {
+        std::thread::sleep(self.read_settle);
+        let _ = self.read_for(1, Duration::from_millis(120));
+        let _ = self.read_for(1, Duration::from_millis(40));
+    }
+
+    /// Re-read work position via `D1 12` and Axis Control poll `0x2A` (host/KB MPos).
+    /// Physical panel LCD is separate and usually unchanged by host OnlineOperate.
+    pub fn refresh_host_position(&mut self) -> Result<PositionUm, String> {
+        let _ = self.poll_axes();
+        self.drain_rx();
+        self.read_position_retries(3)
     }
 
     /// `D4 01` parameter write (`FUN_18000af80`). Use carefully — may set absolute params.

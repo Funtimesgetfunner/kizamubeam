@@ -227,6 +227,23 @@ impl<E: Events> TopWisdomStreamer<E> {
         self.emit_status();
     }
 
+    /// After host motion: refresh KB/wire MPos (`D1 12` + Axis `0x2A`).
+    /// Physical panel LCD does not follow host OnlineOperate (panel key UI only).
+    fn sync_host_mpos_after_motion(&mut self) {
+        match self.sess.refresh_host_position() {
+            Ok(p) => {
+                let [bx, by] = self.wire_um_to_bed_mm(p.x, p.y);
+                self.mpos[0] = bx;
+                self.mpos[1] = by;
+            }
+            Err(_) => {
+                self.poll_status();
+                return;
+            }
+        }
+        self.emit_status();
+    }
+
     fn emit_status(&self) {
         self.events.line(&format!(
             "<{}|MPos:{:.3},{:.3},{:.3}|WPos:{:.3},{:.3},{:.3}>",
@@ -619,7 +636,7 @@ impl<E: Events> TopWisdomStreamer<E> {
         }
         let speed = speed_pct.clamp(1, 100);
         self.sess.cmd_0x2c(0, speed, true, x_um, y_um)?;
-        // Rough settle: ~8 ms/mm Manhattan, capped; poll so UI MPos catches up.
+        // Rough settle: ~8 ms/mm Manhattan, capped; poll so KB MPos catches up.
         let wait_ms = ((dist * 8.0).clamp(150.0, 3_000.0)) as u64;
         let mut left = wait_ms;
         while left > 0 {
@@ -637,6 +654,11 @@ impl<E: Events> TopWisdomStreamer<E> {
                 break;
             }
         }
+        // Final host readout. Panel LCD stays on its own UI path (no RE refresh opcode).
+        self.sync_host_mpos_after_motion();
+        // No-op relative 0x84+(0,0): same OnlineOperate family as abs; harmless tick after settle.
+        let _ = self.sess.cmd_0x2c(0, speed, false, 0, 0);
+        self.sync_host_mpos_after_motion();
         Ok(())
     }
 
@@ -649,6 +671,8 @@ impl<E: Events> TopWisdomStreamer<E> {
             self.sess.step_y_um(dy)?;
             std::thread::sleep(Duration::from_millis(40));
         }
+        self.sess.drain_rx();
+        self.sync_host_mpos_after_motion();
         Ok(())
     }
 }

@@ -1349,7 +1349,7 @@ function moveTab(ed: Editor): HTMLElement {
   const twAbsNote = h(
     'div',
     { class: 'note' },
-    t('TopWisdom: Pfeile = relativ (D2). ⌖ / Auswahl / Klickposition / G0 = absolut (0x2C/85, AutoLaser Axis) — laserfrei.'),
+    t('TopWisdom: Pfeile = relativ (D2). ⌖ / Auswahl / Klickposition / G0 = absolut (0x2C/85) — laserfrei. App-Position folgt D1 12; das Bedienfeld-LCD aktualisiert sich oft nur bei Tasten am Panel.'),
   );
   root.append(
     pos,
