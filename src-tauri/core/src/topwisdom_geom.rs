@@ -290,6 +290,8 @@ impl LayerAcc {
         let engrave = self.has_hatch();
         let s_max = self.s_max.unwrap_or(self.max_s);
         let s_min = self.s_min.unwrap_or(s_max);
+        // Cut: sub4 stays VENDOR_CUT_FEED_SUB4. Engrave vendor uses both c5 slots =
+        // speed µm/s — deferred (hatch secondary; isolated G1 horizontals are hatch).
         Some(CanvasLayer {
             header: path_layer_header_at(
                 layer_id_0,
@@ -990,6 +992,72 @@ mod tests {
                 "{name}: no cut-flagged 81/a1/a2 on AABB rect"
             );
         }
+    }
+
+    #[test]
+    fn autolaser_100x50_engrave_locks_cd02_c5_c0_and_hatch_pitch() {
+        // Cyrus: Layer 9 Engraving, 300 mm/s, X uni, accuracy 0.050 mm, L1 20–40 %.
+        // Hatch is secondary to cut-path encode — lock vendor facts only.
+        let f = topwisdom::decode(&rect_fixture("base-rectnagle-engrave.out")).expect("eng");
+        assert_eq!(f.body.len(), 22_361);
+        let (c5, c0) = walk_c5_c0(&f.body);
+        assert!(c5.iter().any(|&(s, v)| s == 2 && v == 300_000), "{c5:?}");
+        assert!(c5.iter().any(|&(s, v)| s == 4 && v == 300_000), "{c5:?}");
+        // Vendor 20%/40% encode as 3276/6553 (not per_mille_to_14bit rounding).
+        assert_eq!(c0.iter().find(|&&(id, _)| id == 1).map(|c| c.1), Some(3276));
+        assert_eq!(c0.iter().find(|&&(id, _)| id == 2).map(|c| c.1), Some(6553));
+        assert!(
+            f.body.windows(3).any(|w| w == [0xCD, 0x01, 0x02]),
+            "cd 01 02 Engrave"
+        );
+        assert!(
+            f.body[258..266] == [0x00, 0x08, 0x00, 0x00, 0x00, 0x66, 0x00, 0x7F],
+            "e0 11 Layer 9 payload"
+        );
+        let path0 = first_path_offset(&f.body).expect("path");
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
+        let n80 = ops
+            .iter()
+            .filter(|o| matches!(o, PathOp::AbsXy { .. }))
+            .count();
+        let na0 = ops
+            .iter()
+            .filter(|o| matches!(o, PathOp::PairA0 { .. }))
+            .count();
+        assert_eq!(n80, 1001);
+        assert_eq!(na0, 1001);
+        // Lead-in: 80(0,0) 82  a0(100000,0); then 80(0,50) a0(100000,50) …
+        assert!(matches!(ops[0], PathOp::AbsXy { x: 0, y: 0 }));
+        assert!(matches!(ops[1], PathOp::RelX { dx: 0, flag20: false }));
+        assert!(matches!(
+            ops[2],
+            PathOp::PairA0 {
+                a: 100_000,
+                b: 0
+            }
+        ));
+        assert!(matches!(ops[3], PathOp::AbsXy { x: 0, y: 50 }));
+        assert!(matches!(
+            ops[4],
+            PathOp::PairA0 {
+                a: 100_000,
+                b: 50
+            }
+        ));
+        // accuracy 0.050 mm → 50 µm pitch; 1001 uni-X lines covering 0..50 mm.
+        let mut ys = Vec::new();
+        for w in ops.windows(2) {
+            if let (PathOp::AbsXy { x: 0, y }, PathOp::PairA0 { a: 100_000, b }) = (w[0], w[1]) {
+                assert_eq!(y, b);
+                ys.push(y);
+            }
+        }
+        assert_eq!(ys.len(), 1000, "80+a0 pairs after lead-in a0");
+        // include lead-in y=0
+        assert_eq!(ys[0], 50);
+        assert_eq!(*ys.last().unwrap(), 50_000);
+        assert!(ys.windows(2).all(|w| w[1] - w[0] == 50));
     }
 
     #[test]
