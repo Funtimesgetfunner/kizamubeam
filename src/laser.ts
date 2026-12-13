@@ -414,10 +414,10 @@ function canRun(): boolean {
   return !why;
 }
 
-/** TopWisdom Start is blocked until `.out` encodes real design paths (scaffold rect only today). */
+/** TopWisdom Start stays off (no live fire). Save/upload already emit design paths. */
 export function topWisdomStartBlocker(): string | null {
   if (device.fw !== 'topwisdom') return null;
-  return t('TopWisdom-Start ist deaktiviert: die .out-Datei enthält noch nur das AutoLaser-Rechteck-Gerüst (Bounding-Box) mit Layer-Max-Leistung — kein echtes Pfad-Encoding. Rahmen / „In Steuerung speichern“ bleiben. Bitte AutoLaser-Exports (100×50 mm, Speed/Power-Sweep, Kreis/Dreieck) für die Pfad-RE.');
+  return t('TopWisdom-Start ist deaktiviert (kein Live-Start, keine Tube). .out speichern und „In Steuerung speichern“ schreiben Design-Pfade (Layer, Scan-Hatch) für Panel-Range. Rahmen und Bewegung bleiben.');
 }
 
 export async function startJob(ed: Editor, src?: JobSource) {
@@ -1072,7 +1072,7 @@ function laserTab(ed: Editor): HTMLElement {
       })(),
       h('button', { class: 'btn small', 'data-tw-hide': '1', title: t('Drehachse (Rotary) einrichten'), onclick: () => openRotaryDialog() }, t('Drehachse …')),
     ),
-    h('div', { class: 'note', hidden: true, 'data-tw-start-note': '1' }, t('TopWisdom: Start ist deaktiviert — .out ist noch Bounding-Box-Gerüst (nicht Design-Pfade). Rahmen / „In Steuerung speichern“ / Bewegung ok. .out speichert zentrierte Extents; Position am Bedienfeld / nach Home (0x2C).')),
+    h('div', { class: 'note', hidden: true, 'data-tw-start-note': '1' }, t('TopWisdom: Start ist deaktiviert. .out speichern / „In Steuerung speichern“ enthalten Design-Pfade (Speed/Power je Layer). Range am Bedienfeld; Position nach Home (0x2C).')),
     jobOrderBox(ed, check),
     h('div', { class: 'conn-row' },
       h('button', { class: 'btn', title: t('Umsortier-Schalter des Geräte-Presets einstellen (Innen zuerst, Leerwege, Gruppen, Ecken)'), onclick: () => openOptimizeDialog() }, t('Optimierung …')),
@@ -1147,7 +1147,7 @@ function laserTab(ed: Editor): HTMLElement {
     for (const b of [startB, frameB, contourB, homeB, originB]) b.disabled = !on || busy;
     if (device.fw === 'topwisdom') {
       startB.disabled = true;
-      startB.title = t('TopWisdom-Start deaktiviert bis echtes .out-Pfad-Encoding (Gerüst-Rechteck wäre unsicher). Rahmen / Speichern bleiben.');
+      startB.title = t('TopWisdom-Start deaktiviert (kein Fire). Rahmen / .out speichern / In Steuerung speichern bleiben.');
     } else {
       startB.title = t('Job starten');
     }
@@ -1165,7 +1165,7 @@ function laserTab(ed: Editor): HTMLElement {
     saveB.title = device.fw === 'ruida'
       ? t('Als Ruida-Datei (.rd) speichern')
       : device.fw === 'topwisdom'
-        ? t('Als TopWisdom-.out speichern (Panel/USB; zentrierte Extents)')
+        ? t('Als TopWisdom-.out speichern (Design-Pfade, Panel/USB Range)')
         : t('G-Code speichern');
     const memFw = device.fw === 'ruida' || device.fw === 'topwisdom';
     ruidaMemB.hidden = !memFw;
@@ -1701,7 +1701,7 @@ export function openDeviceDialog(ed: Editor, target: Device = device, onDone?: (
     finishEls.push(modeLab, modeSel, xLab, xEl, yLab, yEl);
     syncFinishXY();
   }
-  const twFinishNote = h('div', { class: 'note wide' }, t('TopWisdom: .out speichert nur zentrierte Extents (kein Bett-Platz). Rückfahrt/Ziel nach dem Job entfällt — Kopf bleibt wo er ist.'));
+  const twFinishNote = h('div', { class: 'note wide' }, t('TopWisdom: .out trägt Design-Pfade, platziert am Bedienfeld. Rückfahrt/Ziel nach dem Job entfällt — Kopf bleibt wo er ist.'));
   rows.push(twFinishNote);
   head(t('Achsen'));
   bool(t('Motorische Z-Achse vorhanden'), () => d.zAxis, (v) => (d.zAxis = v), t('Layer dürfen den Fokus verschieben (Z-Versatz, tiefer je Durchgang). Z fährt relativ zur Höhe beim Start und am Ende zurück.'));

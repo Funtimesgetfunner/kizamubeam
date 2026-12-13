@@ -510,9 +510,9 @@ impl<E: Events> TopWisdomStreamer<E> {
         if !upload_only {
             self.events.done(
                 false,
-                "TopWisdom: Start disabled until .out encodes real design paths \
-                 (scaffold is AutoLaser bounding-box rect + max layer power). \
-                 Use Frame / Range / „In Steuerung speichern“ only.",
+                "TopWisdom: Start disabled (no live fire). \
+                 Use Frame / Range / save .out / „In Steuerung speichern“ \
+                 (path layers, no Start-tail).",
             );
             self.cancel = false;
             self.cancel_flag.store(false, Ordering::SeqCst);
