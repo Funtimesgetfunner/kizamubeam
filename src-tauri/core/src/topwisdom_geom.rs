@@ -42,39 +42,47 @@ pub struct CanvasLayer {
     pub geom: Vec<CanvasGeom>,
 }
 
-/// `cd 01 <sub>`: layer 0 = `00`, layer 1 = `02` (Tzoutput). Further layers
-/// `2*i` (**INFERENCE**, no AutoLaser N>2 file).
-pub fn inferred_cd_sub(index: usize) -> u8 {
-    match index {
-        0 => 0,
-        1 => 2,
-        n => (2 * n).min(0x7F) as u8,
+/// `cd 01 <sub>`: Cut = `00`, Engrave = `02` (Tzoutput + Tzoutput-v2 Work tab).
+pub fn cd_sub_for_engrave(engrave: bool) -> u8 {
+    if engrave {
+        2
+    } else {
+        0
     }
 }
 
-/// `e0 11` payload: layer 0/1 match Tzoutput exactly. Index ≥ 2 uses
-/// `[00, 2i+1, 00, 00, 00, 7f, 00, 00]` (**INFERENCE**).
-pub fn inferred_e0_11(index: usize) -> [u8; 8] {
-    match index {
-        0 => [0x00, 0x01, 0x00, 0x7F, 0x00, 0x00, 0x00, 0x00],
-        1 => [0x00, 0x03, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x00],
-        n => {
-            let odd = (2 * n + 1).min(0x7F) as u8;
-            [0x00, odd, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x00]
-        }
-    }
+/// `e0 11` payload from AutoLaser 0-based layer id (Work tab Layer N → `N-1`)
+/// and this id’s rank among **sorted unique** ids in the job (`7f` at bytes 3,5,7).
+///
+/// Tzoutput-v2 layer 9 (id `8`, rank 2) also stores `0x66` at byte 5; that byte is
+/// not emitted here (**unknown**, not copied).
+pub fn e0_11_for_layer(layer_id_0: u8, rank: usize) -> [u8; 8] {
+    let mut p = [0u8; 8];
+    p[1] = layer_id_0;
+    let slot = 3 + 2 * rank.min(2);
+    p[slot] = 0x7F;
+    p
 }
 
-/// Path-bearing header. Power/feed default to zero; pass [`path_layer_header_cut`]
-/// for per-layer S/F. `cd`/`e0 11` as [`inferred_cd_sub`] / [`inferred_e0_11`].
-pub fn path_layer_header(index: usize) -> LayerHeaderSpec {
-    path_layer_header_cut(index, ScaffoldCutParams::default())
+/// Path-bearing header. `layer_id_0` is `;KB_TW_LAYER=` / AutoLaser UI−1.
+/// `rank` is this id’s index in the sorted unique layer-id set.
+pub fn path_layer_header(layer_id_0: usize) -> LayerHeaderSpec {
+    path_layer_header_at(layer_id_0, 0, false, ScaffoldCutParams::default())
 }
 
 pub fn path_layer_header_cut(index: usize, cut: ScaffoldCutParams) -> LayerHeaderSpec {
+    path_layer_header_at(index, 0, false, cut)
+}
+
+pub fn path_layer_header_at(
+    layer_id_0: usize,
+    rank: usize,
+    engrave: bool,
+    cut: ScaffoldCutParams,
+) -> LayerHeaderSpec {
     LayerHeaderSpec {
-        cd_sub: inferred_cd_sub(index),
-        e0_11: inferred_e0_11(index),
+        cd_sub: cd_sub_for_engrave(engrave),
+        e0_11: e0_11_for_layer(layer_id_0.min(0x7F) as u8, rank),
         cut,
     }
 }
@@ -243,13 +251,22 @@ impl LayerAcc {
         }
     }
 
-    fn into_canvas_layer(mut self, index: usize) -> Option<CanvasLayer> {
+    fn into_canvas_layer(mut self, layer_id_0: usize, rank: usize) -> Option<CanvasLayer> {
         self.flush_poly();
         if self.geom.is_empty() {
             return None;
         }
+        let engrave = self
+            .geom
+            .iter()
+            .any(|g| matches!(g, CanvasGeom::Hatch { .. }));
         Some(CanvasLayer {
-            header: path_layer_header_cut(index, cut_params_from_layer_sf(self.max_s, self.max_f)),
+            header: path_layer_header_at(
+                layer_id_0,
+                rank,
+                engrave,
+                cut_params_from_layer_sf(self.max_s, self.max_f),
+            ),
             geom: self.geom,
         })
     }
@@ -340,12 +357,15 @@ pub fn canvas_layers_from_gcode(lines: &[String]) -> Result<Vec<CanvasLayer>, St
     acc.flush_poly();
     flush_layer(cur_id, acc, &mut layers);
 
+    let mut ids: Vec<i32> = layers.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    ids.dedup();
     let mut out = Vec::new();
-    let mut emit_i = 0usize;
-    for (_id, acc) in layers {
-        if let Some(layer) = acc.into_canvas_layer(emit_i) {
+    for (id, acc) in layers {
+        let rank = ids.iter().position(|&x| x == id).unwrap_or(0);
+        let lid = usize::try_from(id.max(0)).unwrap_or(0);
+        if let Some(layer) = acc.into_canvas_layer(lid, rank) {
             out.push(layer);
-            emit_i += 1;
         }
     }
     if out.is_empty() {
@@ -521,21 +541,37 @@ mod tests {
     }
 
     #[test]
-    fn inferred_headers_match_tzoutput_first_two_layers() {
+    fn headers_use_autolaser_layer_id_not_emit_index() {
         let a = crate::topwisdom_body::tzoutput_layer_a_header();
         let b = crate::topwisdom_body::tzoutput_layer_b_header();
-        assert_eq!(inferred_cd_sub(0), a.cd_sub);
-        assert_eq!(inferred_e0_11(0), a.e0_11);
-        assert_eq!(inferred_cd_sub(1), b.cd_sub);
-        assert_eq!(inferred_e0_11(1), b.e0_11);
-        assert_eq!(inferred_cd_sub(2), 4);
-        assert_eq!(inferred_e0_11(2)[1], 5);
-        let h1 = crate::topwisdom_body::encode_follow_on_layer_header(&path_layer_header(1));
-        assert_eq!(&h1[2..5], &[0xCD, 0x01, 0x02]);
-        assert_eq!(&h1[7..15], &inferred_e0_11(1));
-        let h2 = crate::topwisdom_body::encode_follow_on_layer_header(&path_layer_header(2));
-        assert_eq!(&h2[2..5], &[0xCD, 0x01, 0x04]);
-        assert_eq!(&h2[7..15], &inferred_e0_11(2));
+        // Work tab Layer 2 / 4 / 9 → 0-based 1 / 3 / 8
+        assert_eq!(e0_11_for_layer(1, 0), a.e0_11);
+        assert_eq!(e0_11_for_layer(3, 1), b.e0_11);
+        assert_eq!(cd_sub_for_engrave(false), a.cd_sub);
+        assert_eq!(cd_sub_for_engrave(true), b.cd_sub);
+        let orange = e0_11_for_layer(8, 2);
+        assert_eq!(orange[1], 0x08);
+        assert_eq!(orange[7], 0x7F);
+        assert_eq!(orange[5], 0x00, "generic emit does not copy vendor 0x66");
+        let vendor_orange = crate::topwisdom_body::tzoutput_v2_orange_header();
+        assert_eq!(vendor_orange.e0_11[5], 0x66);
+        assert_eq!(vendor_orange.cd_sub, 0);
+        let h_en = crate::topwisdom_body::encode_follow_on_layer_header(&path_layer_header_at(
+            3,
+            1,
+            true,
+            Default::default(),
+        ));
+        assert_eq!(&h_en[2..5], &[0xCD, 0x01, 0x02]);
+        assert_eq!(&h_en[7..15], &e0_11_for_layer(3, 1));
+        let h_cut = crate::topwisdom_body::encode_follow_on_layer_header(&path_layer_header_at(
+            8,
+            2,
+            false,
+            Default::default(),
+        ));
+        assert_eq!(&h_cut[2..5], &[0xCD, 0x01, 0x00]);
+        assert_eq!(&h_cut[7..15], &e0_11_for_layer(8, 2));
     }
 
     #[test]
@@ -566,9 +602,12 @@ mod tests {
         assert_eq!(parsed[1].header.cut.power_14bit, per_mille_to_14bit(300) as i64);
         assert_eq!(parsed[2].header.cut.power_14bit, per_mille_to_14bit(100) as i64);
         assert!(parsed[1].header.cut.power_14bit != parsed[0].header.cut.power_14bit);
-        assert_eq!(parsed[0].header.cd_sub, 0);
-        assert_eq!(parsed[1].header.cd_sub, 2);
-        assert_eq!(parsed[2].header.cd_sub, 4);
+        assert_eq!(parsed[0].header.e0_11[1], 0);
+        assert_eq!(parsed[1].header.e0_11[1], 2);
+        assert_eq!(parsed[2].header.e0_11[1], 5);
+        assert_eq!(parsed[0].header.e0_11[3], 0x7F);
+        assert_eq!(parsed[1].header.e0_11[5], 0x7F);
+        assert_eq!(parsed[2].header.e0_11[7], 0x7F);
 
         let bytes = build_save_out_from_gcode(&lines, "NLAY").expect("emit");
         let f = topwisdom::decode(&bytes).expect("decode");
@@ -617,6 +656,32 @@ mod tests {
         let ol = canvas_layers_from_gcode(&outline).expect("outline");
         assert!(ol[0].geom.iter().any(|g| matches!(g, CanvasGeom::Polyline { .. })));
         assert!(!ol[0].geom.iter().any(|g| matches!(g, CanvasGeom::Hatch { .. })));
+    }
+
+    #[test]
+    fn gcode_layer_nine_cut_uses_id_8_cd_cut() {
+        let lines = [
+            ";KB_TW_LAYER=1 sub=-1",
+            "G0 X0 Y0",
+            "G1 X10 Y0 S30 F6000",
+            "G1 X10 Y8 S30 F6000",
+            ";KB_TW_LAYER=8 sub=-1",
+            "G0 X0 Y0",
+            "G1 X20 Y0 S69 F3000",
+            "G1 X20 Y10 S69 F3000",
+            "G1 X0 Y10 S69 F3000",
+        ]
+        .map(str::to_string);
+        let parsed = canvas_layers_from_gcode(&lines).expect("parse");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].header.e0_11, e0_11_for_layer(1, 0));
+        assert_eq!(parsed[0].header.cd_sub, 0);
+        assert_eq!(parsed[1].header.e0_11, e0_11_for_layer(8, 1));
+        assert_eq!(parsed[1].header.cd_sub, 0);
+        assert_eq!(
+            parsed[1].header.cut.power_14bit,
+            per_mille_to_14bit(690) as i64
+        );
     }
 
     #[test]

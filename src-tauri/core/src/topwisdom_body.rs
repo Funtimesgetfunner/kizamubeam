@@ -870,7 +870,7 @@ pub const BODY_SECTION_END: [u8; 5] = [0xE2, 0x02, 0xE0, 0x00, 0xD0];
 /// Per-layer `cd` / `e0 11` / `c5` / `c0` table (see FORMAT-out §4F).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerHeaderSpec {
-    /// `cd 01 <sub>` — scaffold layer A is `0`; Tzoutput layer B is `2`.
+    /// `cd 01 <sub>` — Cut `0`, Engrave `2` (Tzoutput / Tzoutput-v2).
     pub cd_sub: u8,
     /// Eight bytes after `e0 11`.
     pub e0_11: [u8; 8],
@@ -886,6 +886,21 @@ pub fn tzoutput_layer_a_header() -> LayerHeaderSpec {
             power_14bit: 3276,
             power_14bit_ch2: Some(4915),
             feed_sub2: 100_000,
+            feed_sub4: 100_000,
+        },
+    }
+}
+
+/// Tzoutput-v2 orange follow-on (AutoLaser Layer 9 Cut, Work tab 69 % / 50).
+/// `e0 11` includes vendor `0x66` at byte 5 (not produced by [`crate::topwisdom_geom::e0_11_for_layer`]).
+pub fn tzoutput_v2_orange_header() -> LayerHeaderSpec {
+    LayerHeaderSpec {
+        cd_sub: 0,
+        e0_11: [0x00, 0x08, 0x00, 0x00, 0x00, 0x66, 0x00, 0x7F],
+        cut: ScaffoldCutParams {
+            power_14bit: 6881,
+            power_14bit_ch2: Some(11304),
+            feed_sub2: 50_000,
             feed_sub4: 100_000,
         },
     }
@@ -944,6 +959,18 @@ pub fn encode_follow_on_layer_header(spec: &LayerHeaderSpec) -> Vec<u8> {
     o
 }
 
+fn patch_cd_sub(body: &mut [u8], sub: u8) -> Result<(), String> {
+    let at = body
+        .windows(2)
+        .position(|w| w == [0xCD, 0x01])
+        .ok_or_else(|| "no cd 01 in scaffold prefix".to_string())?;
+    if at + 3 > body.len() {
+        return Err("truncated cd 01".into());
+    }
+    body[at + 2] = sub;
+    Ok(())
+}
+
 fn patch_e0_11_payload(body: &mut [u8], payload: &[u8; 8]) -> Result<(), String> {
     let at = body
         .windows(2)
@@ -998,6 +1025,7 @@ pub fn build_two_layer_prefix(
     sanitize_scaffold_cut_params(&mut body);
     apply_scaffold_cut_params(&mut body, layer_a.cut);
     patch_e0_11_payload(&mut body, &layer_a.e0_11)?;
+    patch_cd_sub(&mut body, layer_a.cd_sub)?;
     let end = first_path_offset(&body).ok_or_else(|| "no c0 09 cut-table end".to_string())?;
     body.truncate(end);
     Ok(body)
@@ -2003,6 +2031,34 @@ mod tests {
         let hdr = encode_follow_on_layer_header(&tzoutput_layer_b_header());
         assert_bytes_eq(&hdr, &body[0x519..0x569], "layer-B header");
         assert_eq!(hdr.len(), 80);
+    }
+
+    #[test]
+    fn tzoutput_v2_orange_follow_on_header_and_ids() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tl410-protocol/ground-truth/circle-triangle/Tzoutput-v2.out"
+        );
+        let data = std::fs::read(p).expect("Tzoutput-v2.out");
+        assert_eq!(data.len(), 21835);
+        let f = crate::topwisdom::decode(&data).expect("decode");
+        assert_eq!(f.filename(), "Tzoutput-v2");
+        assert_eq!(f.body.len(), 21799);
+        // Prefix e0 11 = AL layer 2 (id 1); follow-on 0x519 = layer 9; 0x5a3 = layer 4
+        assert_eq!(&f.body[0x100..0x10A], &[0xE0, 0x11, 0x00, 0x01, 0x00, 0x7F, 0x00, 0x00, 0x00, 0x00]);
+        let orange = encode_follow_on_layer_header(&tzoutput_v2_orange_header());
+        assert_bytes_eq(&orange, &f.body[0x519..0x569], "v2 orange header");
+        assert_eq!(&f.body[0x5A5..0x5A8], &[0xCD, 0x01, 0x02]);
+        assert_eq!(&f.body[0x5A8..0x5B2], &[0xE0, 0x11, 0x00, 0x03, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x00]);
+        // +X extent grew for the orange rectangle; Y still 128.791 mm
+        let extents = find_axis_extents(&f.body[..36]);
+        assert_eq!(extents[0].units.unsigned_abs(), 141_277);
+        assert_eq!(extents[1].units.unsigned_abs(), 128_791);
+        // unsigned 14-bit 69 % (bit 13 set) — not signed decode
+        assert_eq!(encode_2x7(11304), [0x58, 0x28]);
+        assert_eq!(&f.body[0x53D..0x541], &[0xC0, 0x02, 0x58, 0x28]);
+        let old = circle_triangle_body();
+        assert_eq!(&f.body[0x5A3..], &old[0x519..], "v2 suffix is Tzoutput from first follow-on");
     }
 
     #[test]
