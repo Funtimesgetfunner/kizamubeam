@@ -332,6 +332,8 @@ pub fn encode_14bit_u16(v: u16) -> [u8; 2] {
 }
 
 /// OnlineOperate `0x3F` — `E1 00` + 14-bit duplicated (`FUN_18000a3f0`, 6 B).
+/// **Do not send on a live controller.** COM3 smoke 2026-12-13 (second run, no E1 01):
+/// after this frame, `D1 12` went 0-byte and later Connects failed. Session/KB never TX this.
 pub fn encode_e1_00(arg: u16) -> [u8; 6] {
     let d = encode_14bit_u16(arg);
     [0xE1, 0x00, d[0], d[1], d[0], d[1]]
