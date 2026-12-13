@@ -1050,6 +1050,29 @@ mod tests {
         assert_eq!(e2_a, e2_b);
     }
 
+    /// AutoLaser square69 is extents-only: reskin(rectangle → 69×69) matches its body
+    /// byte-for-byte. Rectangle "path encoding" == ±`e3 01` extents (no `0x80`–`0x83`).
+    #[test]
+    fn reskin_rectangle_to_69_matches_autolaser_square69_body() {
+        let rect = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("rect");
+        let square = crate::topwisdom::decode(EMBEDDED_SQUARE69_OUT).expect("square");
+        let body = reskin_rect_scaffold(&rect.body, 69.0, 69.0).expect("reskin");
+        assert_eq!(
+            body, square.body,
+            "AutoLaser square export must equal reskinned rectangle scaffold"
+        );
+        let end = body
+            .windows(2)
+            .position(|w| w == [op::MARKER, 0x02])
+            .expect("e2 02");
+        let ahead = &body[end.saturating_sub(12)..end];
+        assert!(
+            !ahead.iter().any(|&b| matches!(b, 0x80..=0x83)),
+            "square69 has no path moves before e2 02: {:02x?}",
+            ahead
+        );
+    }
+
     #[test]
     fn built_job_matches_fixture_container_size_and_scaffold_ops() {
         let bytes = build_centred_job_out("PARITY", 69.0, 69.0).expect("build");
