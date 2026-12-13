@@ -1411,6 +1411,45 @@ mod tests {
     }
 
     #[test]
+    fn circle_triangle_out_has_paths_and_two_layer_params() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tl410-protocol/ground-truth/circle-triangle/Tzoutput.out"
+        );
+        let data = std::fs::read(p).expect("circle-triangle Tzoutput.out");
+        assert_eq!(data.len(), 21697);
+        let f = crate::topwisdom::decode(&data).expect("decode");
+        assert_eq!(f.filename(), "Tzoutput");
+        assert_eq!(f.body.len(), 21661);
+        let extents = find_axis_extents(&f.body[..36]);
+        assert_eq!(extents.len(), 4);
+        assert_eq!(extents[0].units.unsigned_abs(), 72_612);
+        assert_eq!(extents[1].units.unsigned_abs(), 128_791);
+        let mut c5 = Vec::new();
+        let mut i = 0;
+        while i + 7 <= f.body.len() {
+            if f.body[i] == op::FEED {
+                c5.push((
+                    f.body[i + 1],
+                    decode_5x7(&f.body[i + 2..i + 7]).expect("c5"),
+                ));
+                i += 7;
+                continue;
+            }
+            i += 1;
+        }
+        assert!(c5.iter().any(|&(sub, v)| sub == 2 && v == 100_000));
+        assert!(c5.iter().any(|&(sub, v)| sub == 2 && v == 300_000));
+        let a1 = f.body[0x14B..0x519].iter().filter(|&&b| b == 0xA1).count();
+        assert!(a1 >= 180, "circle 0xa1 count {a1}");
+        assert_ne!(
+            walk_rect_scaffold_body(&f.body).ok().map(|w| w.len()),
+            Some(48),
+            "must not look like extents-only rect scaffold"
+        );
+    }
+
+    #[test]
     fn scaffold_extents_fallback_when_all_s0() {
         let lines = ["G0 X0 Y0", "G1 X10 Y0", "G1 X10 Y5", "G1 X0 Y5"].map(str::to_string);
         let (w, h, max_s, _) = gcode_scaffold_extents_mm(&lines).expect("extents");
