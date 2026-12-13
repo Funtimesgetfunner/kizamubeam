@@ -2214,23 +2214,14 @@ mod tests {
         assert_bytes_eq(&got.body, &v.body, "two-layer body must match vendor");
         assert_eq!(got.filename(), "Tzoutput");
 
-        // AutoLaser leaves `c5 00 00` in filename padding (bytes 0x1d..0x20).
-        // Our encoder NULs that slot; stamping it yields a full-file match.
+        // AutoLaser `c5 00 00` filename pad is now stamped by `OutFile::new`.
+        // Vendor header may still differ in unused name-slot NULs / trailer; body matches.
+        assert_eq!(&got.header[0x1d..0x20], &[0xc5, 0x00, 0x00]);
         let mut file = crate::topwisdom::OutFile::new("Tzoutput", got.body.clone());
         file.header = v.header.clone();
         file.trailer = v.trailer;
         let stamped = file.to_bytes().expect("stamp");
-        assert_eq!(stamped, vendor, "XOR file with vendor header padding");
-        let raw_diff = bytes
-            .iter()
-            .zip(vendor.iter())
-            .filter(|(a, b)| a != b)
-            .count()
-            + bytes.len().abs_diff(vendor.len());
-        assert!(
-            raw_diff <= 8,
-            "unstamped emit should differ only in filename tail + checksum, got {raw_diff}"
-        );
+        assert_eq!(stamped, vendor, "XOR file with vendor header");
     }
 
     #[test]

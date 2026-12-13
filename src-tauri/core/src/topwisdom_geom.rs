@@ -67,6 +67,23 @@ pub fn e0_11_for_layer(layer_id_0: u8, rank: usize) -> [u8; 8] {
     p
 }
 
+/// First-layer `e0 11` that panel LCD preview accepts (USB Tzoutput oval / fixed KIZAMU).
+/// Non-zero layer-id ranking alone was seen with a blank preview when paths were `81`.
+pub fn e0_11_panel_lcd() -> [u8; 8] {
+    [0u8; 8]
+}
+
+/// Cut params matching the LCD-proven KIZAMU / USB Tzoutput oval table:
+/// `c5` 7000/100000; `c0` id1=0, id2=3276 (and mirrored 15–18 via apply).
+pub fn panel_lcd_cut_params() -> ScaffoldCutParams {
+    ScaffoldCutParams {
+        power_14bit: 0,
+        power_14bit_ch2: Some(3276),
+        feed_sub2: 7_000,
+        feed_sub4: VENDOR_CUT_FEED_SUB4,
+    }
+}
+
 /// Path-bearing header. `layer_id_0` is `;KB_TW_LAYER=` / AutoLaser UI−1.
 /// `rank` is this id’s index in the sorted unique layer-id set.
 pub fn path_layer_header(layer_id_0: usize) -> LayerHeaderSpec {
@@ -331,9 +348,11 @@ impl LayerAcc {
                     flag20: true,
                 });
             } else {
+                // Cut-flagged Rel14 (`a1`/`a2`). Bare `81` Saves were blank on panel LCD;
+                // fixed KIZAMU with `a1` previewed (2026-12-13 America/Tijuana).
                 self.geom.push(CanvasGeom::Polyline {
                     pts_mm: pts,
-                    flag20: false,
+                    flag20: true,
                 });
             }
         } else {
@@ -353,11 +372,22 @@ impl LayerAcc {
         let engrave = self.has_hatch();
         let s_max = self.s_max.unwrap_or(self.max_s);
         let s_min = self.s_min.unwrap_or(s_max);
-        let cut = if engrave {
+        let mut cut = if engrave {
             engrave_params_from_layer_smin_smax(s_min, s_max, self.max_f)
         } else {
             cut_params_from_layer_smin_smax(s_min, s_max, self.max_f)
         };
+        // Panel LCD: keep a non-zero power slot like the fixed KIZAMU (ch2=3276) when
+        // the job had no S — zero tables previewed blank with bare paths.
+        if cut.power_14bit == 0 && cut.power_14bit_ch2.unwrap_or(0) == 0 {
+            cut.power_14bit_ch2 = Some(3276);
+        }
+        if cut.feed_sub2 == 0 {
+            cut.feed_sub2 = 7_000;
+            cut.feed_sub4 = VENDOR_CUT_FEED_SUB4;
+        }
+        // `e0 11` keeps layer-id ranking here; [`build_job_out_from_canvas`] zeros the
+        // first emitted layer (LCD-proven USB Tzoutput / fixed KIZAMU).
         Some(CanvasLayer {
             header: path_layer_header_at(layer_id_0, rank, engrave, cut),
             geom: self.geom,
@@ -524,11 +554,16 @@ pub fn build_job_out_from_canvas(filename: &str, layers: &[CanvasLayer]) -> Resu
     if ops.iter().all(|o| o.is_empty()) {
         return Err("no path ops from canvas geometry".into());
     }
-    let path_layers: Vec<PathLayer<'_>> = ordered
+    let mut headers: Vec<LayerHeaderSpec> = ordered.iter().map(|l| l.header).collect();
+    // Lock LCD-proven first-layer `e0 11` zeros (USB Tzoutput oval / fixed KIZAMU).
+    if let Some(h) = headers.first_mut() {
+        h.e0_11 = e0_11_panel_lcd();
+    }
+    let path_layers: Vec<PathLayer<'_>> = headers
         .iter()
         .zip(ops.iter())
-        .map(|(l, o)| PathLayer {
-            header: l.header,
+        .map(|(h, o)| PathLayer {
+            header: *h,
             ops: o.as_slice(),
         })
         .collect();
@@ -949,7 +984,8 @@ mod tests {
             }
             i += 1;
         }
-        assert_eq!(ids, vec![1, 8, 3], "e0 11 ids in body order");
+        // First emitted layer forces LCD `e0 11` zeros; follow-ons keep AutoLaser ids.
+        assert_eq!(ids, vec![0, 8, 3], "e0 11 ids in body order (LCD first=0)");
     }
 
     fn rect_fixture(name: &str) -> Vec<u8> {
@@ -1229,13 +1265,44 @@ mod tests {
             .filter(|o| matches!(o, PathOp::RelXy { flag20: true, .. }))
             .count();
         assert_eq!(n_a1, DEFAULT_CIRCLE_STEPS as usize);
-        // Layer B polyline uses line-style 81 (not a1).
+        // Layer B polyline here is explicit flag20=false (81). G-code Save defaults to a1.
         let path1 = layer_b_at + 80;
         let end = f.body.len() - BODY_SECTION_END.len();
         let layer_b = decode_path_ops(&f.body[path1..end]).expect("B");
         assert!(layer_b
             .iter()
             .any(|o| matches!(o, PathOp::RelXy { flag20: false, .. })));
+        // First-layer e0 11 locked to panel LCD zeros + AutoLaser c5 pad.
+        let e0 = f.body.windows(2).position(|w| w == [0xE0, 0x11]).unwrap();
+        assert_eq!(&f.body[e0 + 2..e0 + 10], &[0u8; 8]);
+        assert_eq!(&f.header[0x1d..0x20], &[0xc5, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn panel_lcd_save_locks_a1_e0_zeros_and_c5_pad() {
+        let layers = [CanvasLayer {
+            header: path_layer_header_at(11, 0, false, panel_lcd_cut_params()),
+            geom: vec![CanvasGeom::Circle {
+                cx_mm: 36.306,
+                cy_mm: 36.306,
+                r_mm: 36.306,
+                steps: DEFAULT_CIRCLE_STEPS,
+                flag20: true,
+            }],
+        }];
+        let bytes = build_job_out_from_canvas("KIZAMU", &layers).expect("emit");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        assert_eq!(&f.header[0x1d..0x20], &[0xc5, 0x00, 0x00]);
+        let e0 = f.body.windows(2).position(|w| w == [0xE0, 0x11]).unwrap();
+        assert_eq!(&f.body[e0 + 2..e0 + 10], &[0u8; 8], "e0 11 LCD zeros");
+        let path0 = first_path_offset(&f.body).unwrap();
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let ops = decode_path_ops(&f.body[path0..end]).unwrap();
+        let n_a1 = ops
+            .iter()
+            .filter(|o| matches!(o, PathOp::RelXy { flag20: true, .. }))
+            .count();
+        assert_eq!(n_a1, DEFAULT_CIRCLE_STEPS as usize);
     }
 
     #[test]

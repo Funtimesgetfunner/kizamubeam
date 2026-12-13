@@ -32,6 +32,11 @@ pub const MAGIC: u8 = 0xE2;
 pub const CHECKSUM_SEED: u8 = 0x2A;
 /// Filename slot width in bytes.
 pub const FILENAME_SIZE: usize = 24;
+/// AutoLaser leaves `c5 00 00` in the last three bytes of the 24-byte name slot
+/// (plain `0x1d..0x20`). Panel LCD preview expects this pad (KB NUL-only was blank).
+pub const FILENAME_AUTOLASER_PAD: [u8; 3] = [0xC5, 0x00, 0x00];
+/// Offset of [`FILENAME_AUTOLASER_PAD`] inside the plaintext header.
+pub const FILENAME_AUTOLASER_PAD_AT: usize = 0x1D;
 
 /// Sanitize a controller upload name for the 24-byte `.out` header slot.
 ///
@@ -161,6 +166,10 @@ pub struct OutFile {
 
 impl OutFile {
     /// Build a new file with the given filename and body.
+    ///
+    /// Stamps AutoLaser filename padding [`FILENAME_AUTOLASER_PAD`] at
+    /// [`FILENAME_AUTOLASER_PAD_AT`] (does not overwrite name bytes if the stem
+    /// reaches that far).
     pub fn new(filename: &str, body: Vec<u8>) -> Self {
         let mut header = vec![0u8; HEADER_SIZE];
         header[0] = MAGIC;
@@ -170,6 +179,13 @@ impl OutFile {
         let name = filename.as_bytes();
         let n = name.len().min(FILENAME_SIZE);
         header[8..8 + n].copy_from_slice(&name[..n]);
+        // Pad only where still NUL (short names). Long 24-char stems keep their bytes.
+        for (i, &b) in FILENAME_AUTOLASER_PAD.iter().enumerate() {
+            let at = FILENAME_AUTOLASER_PAD_AT + i;
+            if header[at] == 0 {
+                header[at] = b;
+            }
+        }
         Self { header, body, trailer: TRAILER }
     }
 
