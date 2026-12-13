@@ -3278,7 +3278,15 @@ export function gcodeInserts(mv: Moves, d: Device, zs = zInserts(mv, d), dw = dw
  */
 export const META_PREFIX = '; KZB1';
 
-export function gcodeLines(mv: Moves, d: Device, est: Estimate, airList: number[], header: string[], annotate = false): GCode {
+export function gcodeLines(
+  mv: Moves,
+  d: Device,
+  est: Estimate,
+  airList: number[],
+  header: string[],
+  annotate = false,
+  layerOf?: (i: number) => Layer,
+): GCode {
   const lines: string[] = [...header];
   const times: number[] = header.map(() => 0);
   // Die Kopfzeilen enden mit dem Start-Skript; dessen Zeilen gehören zum Startabschnitt.
@@ -3376,7 +3384,12 @@ export function gcodeLines(mv: Moves, d: Device, est: Estimate, airList: number[
       const key = `${mv.layer[i]}:${subAt(i)}`;
       if (key !== lastTwLayer) {
         lastTwLayer = key;
-        lines.push(`;KB_TW_LAYER=${mv.layer[i]} sub=${subAt(i)}`);
+        const L = layerOf?.(mv.layer[i]);
+        const sMin = L ? Math.max(0, Math.min(L.minPower, L.power)) : undefined;
+        const sMax = L ? Math.max(0, L.power) : undefined;
+        const pw =
+          sMin !== undefined && sMax !== undefined ? ` sMin=${sMin} sMax=${sMax}` : '';
+        lines.push(`;KB_TW_LAYER=${mv.layer[i]} sub=${subAt(i)}${pw}`);
         times.push(i ? est.t[i - 1] : 0);
         origins.push('meta');
       }
@@ -3478,7 +3491,7 @@ export async function prepareGCode(
     }
   }
   const r = rotaryMoves(job.moves, d, job.bounds, est.t);
-  const g = gcodeLines(r.mv, d, { ...est, t: r.t! }, job.air, header);
+  const g = gcodeLines(r.mv, d, { ...est, t: r.t! }, job.air, header, false, layerOf);
   return { id: null, lines: g.lines, count: g.lines.length, times: g.times, total: g.total };
 }
 

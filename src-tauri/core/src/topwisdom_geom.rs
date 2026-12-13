@@ -6,8 +6,9 @@
 //! Cut power/feed default to zero — do not invent fire.
 
 use crate::topwisdom_body::{
-    build_layered_job_out, hatch_path_ops, mm_to_units, per_mille_to_14bit, polyline_path_ops,
-    LayerHeaderSpec, PathLayer, PathOp, ScaffoldCutParams,
+    build_layered_job_out, hatch_path_ops, mm_to_units, per_mille_to_14bit,
+    polyline_abs_a0_path_ops, polyline_is_axis_aligned, polyline_path_ops, LayerHeaderSpec,
+    PathLayer, PathOp, ScaffoldCutParams,
 };
 
 /// Vendor circle used ~192 compact steps (r ≈ 36.3 mm).
@@ -157,7 +158,12 @@ pub fn canvas_geom_to_ops(geom: &[CanvasGeom], origin_mm: (f64, f64)) -> Vec<Pat
                 }
                 let start = pt_um(pts_mm[0], origin_mm);
                 let rest: Vec<_> = pts_mm[1..].iter().map(|p| pt_um(*p, origin_mm)).collect();
-                out.extend(polyline_path_ops(start, &rest, *flag20));
+                // AutoLaser 100×50 rect: `80` + `a0` absolute corners (not Rel14).
+                if polyline_is_axis_aligned(start, &rest) {
+                    out.extend(polyline_abs_a0_path_ops(start, &rest));
+                } else {
+                    out.extend(polyline_path_ops(start, &rest, *flag20));
+                }
             }
             CanvasGeom::Circle {
                 cx_mm,
@@ -187,18 +193,34 @@ pub fn canvas_geom_to_ops(geom: &[CanvasGeom], origin_mm: (f64, f64)) -> Vec<Pat
     out
 }
 
-/// Per-layer S (0..=100 on TopWisdom `sMax=100`) and F (mm/min) → `c0`/`c5`.
-/// Does **not** take job-wide max power.
+/// Vendor `c5` sub=4 on 100×50 Cut sweeps (2026-12-13): always **100000**.
+/// `c5` sub=2 = cut speed in µm/s (= mm/s × 1000).
+pub const VENDOR_CUT_FEED_SUB4: i64 = 100_000;
+
+/// Per-layer min/max power (0..=100, TopWisdom `sMax=100`) and F (mm/min) → `c0`/`c5`.
+///
+/// AutoLaser 100×50 rectangle sweep (file-only): `c0` id1 = **min** %, id2 = **max** %;
+/// `c5` sub2 = speed µm/s; sub4 = [`VENDOR_CUT_FEED_SUB4`]. Does **not** take job-wide max.
 pub fn cut_params_from_layer_sf(s: f64, f_mm_min: f64) -> ScaffoldCutParams {
+    cut_params_from_layer_smin_smax(s, s, f_mm_min)
+}
+
+/// Like [`cut_params_from_layer_sf`] with separate min/max power (AutoLaser Work tab).
+pub fn cut_params_from_layer_smin_smax(s_min: f64, s_max: f64, f_mm_min: f64) -> ScaffoldCutParams {
     let mut cut = ScaffoldCutParams::default();
-    if s > 0.0 {
-        let permille = (s.clamp(0.0, 100.0) * 10.0) as u32;
-        cut.power_14bit = per_mille_to_14bit(permille) as i64;
+    let lo = s_min.clamp(0.0, 100.0).min(s_max.clamp(0.0, 100.0));
+    let hi = s_max.clamp(0.0, 100.0).max(lo);
+    if hi > 0.0 {
+        let pmin = per_mille_to_14bit((lo * 10.0) as u32) as i64;
+        let pmax = per_mille_to_14bit((hi * 10.0) as u32) as i64;
+        cut.power_14bit = pmin;
+        cut.power_14bit_ch2 = Some(pmax);
     }
     if f_mm_min > 0.0 {
+        // F mm/min → µm/s (AutoLaser cut speed field).
         let feed = ((f_mm_min / 60.0) * 1000.0 + 0.5) as i64;
         cut.feed_sub2 = feed.max(0);
-        cut.feed_sub4 = feed.saturating_mul(50).max(0);
+        cut.feed_sub4 = VENDOR_CUT_FEED_SUB4;
     }
     cut
 }
@@ -206,6 +228,9 @@ pub fn cut_params_from_layer_sf(s: f64, f_mm_min: f64) -> ScaffoldCutParams {
 struct LayerAcc {
     geom: Vec<CanvasGeom>,
     poly: Vec<(f64, f64)>,
+    /// Explicit Work-tab min/max when `;KB_TW_LAYER=… sMin=… sMax=…` is present.
+    s_min: Option<f64>,
+    s_max: Option<f64>,
     max_s: f64,
     max_f: f64,
 }
@@ -215,6 +240,8 @@ impl LayerAcc {
         Self {
             geom: Vec::new(),
             poly: Vec::new(),
+            s_min: None,
+            s_max: None,
             max_s: 0.0,
             max_f: 0.0,
         }
@@ -261,25 +288,40 @@ impl LayerAcc {
             return None;
         }
         let engrave = self.has_hatch();
+        let s_max = self.s_max.unwrap_or(self.max_s);
+        let s_min = self.s_min.unwrap_or(s_max);
         Some(CanvasLayer {
             header: path_layer_header_at(
                 layer_id_0,
                 rank,
                 engrave,
-                cut_params_from_layer_sf(self.max_s, self.max_f),
+                cut_params_from_layer_smin_smax(s_min, s_max, self.max_f),
             ),
             geom: self.geom,
         })
     }
 }
 
-fn parse_kb_tw_layer(line: &str) -> Option<i32> {
+/// `;KB_TW_LAYER=<id> …` plus optional `sMin=` / `sMax=` (percent 0..=100).
+fn parse_kb_tw_layer(line: &str) -> Option<(i32, Option<f64>, Option<f64>)> {
     let t = line.trim();
-    if let Some(rest) = t.strip_prefix(";KB_TW_LAYER=") {
-        return rest.split_whitespace().next()?.parse().ok();
+    let rest = if let Some(r) = t.strip_prefix(";KB_TW_LAYER=") {
+        r
+    } else {
+        t.strip_prefix("; KZB1 layer ")?
+    };
+    let mut parts = rest.split_whitespace();
+    let id: i32 = parts.next()?.parse().ok()?;
+    let mut s_min = None;
+    let mut s_max = None;
+    for tok in parts {
+        if let Some(v) = tok.strip_prefix("sMin=") {
+            s_min = v.parse().ok();
+        } else if let Some(v) = tok.strip_prefix("sMax=") {
+            s_max = v.parse().ok();
+        }
     }
-    let rest = t.strip_prefix("; KZB1 layer ")?;
-    rest.split_whitespace().next()?.parse().ok()
+    Some((id, s_min, s_max))
 }
 
 /// Split G-code into one [`CanvasLayer`] per `;KB_TW_LAYER=` (KizamuBeam UI layer).
@@ -306,10 +348,12 @@ pub fn canvas_layers_from_gcode(lines: &[String]) -> Result<Vec<CanvasLayer>, St
         if l.is_empty() {
             continue;
         }
-        if let Some(id) = parse_kb_tw_layer(l) {
+        if let Some((id, s_min, s_max)) = parse_kb_tw_layer(l) {
             acc.flush_poly();
             flush_layer(cur_id, acc, &mut layers);
             acc = LayerAcc::new();
+            acc.s_min = s_min;
+            acc.s_max = s_max;
             cur_id = id;
             continue;
         }
@@ -647,6 +691,39 @@ mod tests {
     }
 
     #[test]
+    fn cut_params_match_autolaser_100x50_speed_power_map() {
+        // Filename sweep 2026-12-13: c5 sub2 = mm/s×1000, sub4 = 100000; c0 id1=min id2=max.
+        let p50 = cut_params_from_layer_smin_smax(30.0, 50.0, 3000.0);
+        assert_eq!(p50.feed_sub2, 50_000);
+        assert_eq!(p50.feed_sub4, VENDOR_CUT_FEED_SUB4);
+        assert_eq!(p50.power_14bit, per_mille_to_14bit(300) as i64);
+        assert_eq!(p50.power_14bit_ch2, Some(per_mille_to_14bit(500) as i64));
+        let p150 = cut_params_from_layer_smin_smax(30.0, 50.0, 9000.0);
+        assert_eq!(p150.feed_sub2, 150_000);
+        assert_eq!(p150.feed_sub4, VENDOR_CUT_FEED_SUB4);
+        let p5 = cut_params_from_layer_smin_smax(5.0, 5.0, 300.0);
+        assert_eq!(p5.power_14bit, per_mille_to_14bit(50) as i64);
+        assert_eq!(p5.power_14bit_ch2, Some(per_mille_to_14bit(50) as i64));
+    }
+
+    #[test]
+    fn gcode_layer_marker_smin_smax_drives_c0_min_max() {
+        let lines = [
+            ";KB_TW_LAYER=0 sub=-1 sMin=30 sMax=50",
+            "G0 X0 Y0",
+            "G1 X10 Y0 S50 F3000",
+        ]
+        .map(str::to_string);
+        let parsed = canvas_layers_from_gcode(&lines).expect("parse");
+        assert_eq!(parsed.len(), 1);
+        let c = &parsed[0].header.cut;
+        assert_eq!(c.power_14bit, per_mille_to_14bit(300) as i64);
+        assert_eq!(c.power_14bit_ch2, Some(per_mille_to_14bit(500) as i64));
+        assert_eq!(c.feed_sub2, 50_000);
+        assert_eq!(c.feed_sub4, VENDOR_CUT_FEED_SUB4);
+    }
+
+    #[test]
     fn gcode_n_layers_map_per_layer_power_not_job_max() {
         let lines = [
             ";KB_OUT=NLAY",
@@ -667,6 +744,7 @@ mod tests {
         assert_eq!(parsed[1].header.cut.power_14bit, per_mille_to_14bit(300) as i64);
         assert_eq!(parsed[2].header.cut.power_14bit, per_mille_to_14bit(100) as i64);
         assert!(parsed[1].header.cut.power_14bit != parsed[0].header.cut.power_14bit);
+        assert_eq!(parsed[0].header.cut.feed_sub4, VENDOR_CUT_FEED_SUB4);
         assert_eq!(parsed[0].header.e0_11[1], 0);
         assert_eq!(parsed[1].header.e0_11[1], 2);
         assert_eq!(parsed[2].header.e0_11[1], 5);
@@ -789,6 +867,187 @@ mod tests {
             i += 1;
         }
         assert_eq!(ids, vec![1, 8, 3], "e0 11 ids in body order");
+    }
+
+    fn rect_fixture(name: &str) -> Vec<u8> {
+        // Same layout as circle-triangle: protocol ground-truth (fixtures/ is gitignored).
+        let p = format!(
+            "{}/../../../tl410-protocol/ground-truth/rectangle-100x50/{}",
+            env!("CARGO_MANIFEST_DIR"),
+            name
+        );
+        std::fs::read(&p).unwrap_or_else(|e| panic!("missing {p}: {e}"))
+    }
+
+    fn walk_c5_c0(body: &[u8]) -> (Vec<(u8, i64)>, Vec<(u8, i64)>) {
+        use crate::topwisdom_body::decode_5x7;
+        let mut c5 = Vec::new();
+        let mut c0 = Vec::new();
+        let mut i = 0;
+        while i < body.len() {
+            if body[i] == op::FEED && i + 7 <= body.len() {
+                if let Some(v) = decode_5x7(&body[i + 2..i + 7]) {
+                    c5.push((body[i + 1], v));
+                }
+                i += 7;
+                continue;
+            }
+            if body[i] == op::PARAM && i + 4 <= body.len() {
+                // Power table is unsigned 14-bit (50% = 8192; signed 14-bit would negate).
+                let u = ((body[i + 2] as i64 & 0x7F) << 7) | (body[i + 3] as i64 & 0x7F);
+                c0.push((body[i + 1], u));
+                i += 4;
+                continue;
+            }
+            i += 1;
+        }
+        (c5, c0)
+    }
+
+    #[test]
+    fn autolaser_100x50_speed_power_sweep_locks_c5_c0_and_path() {
+        // Filename "5cutspeed" encodes 15 mm/s (15000) — bytes win over name.
+        let cases: &[(&str, i64, i64, i64)] = &[
+            (
+                "base-rectnagle-100x50-50-50cutspeed-50maxpw.out",
+                50_000,
+                per_mille_to_14bit(300) as i64,
+                per_mille_to_14bit(500) as i64,
+            ),
+            (
+                "base-rectnagle-100x50-50-150cutspeed-50maxpw.out",
+                150_000,
+                per_mille_to_14bit(300) as i64,
+                per_mille_to_14bit(500) as i64,
+            ),
+            (
+                "base-rectnagle-100x50-50-5cutspeed-50maxpw.out",
+                15_000,
+                per_mille_to_14bit(300) as i64,
+                per_mille_to_14bit(500) as i64,
+            ),
+            (
+                "base-rectnagle-100x50-50-50cutspeed-5maxpw.out",
+                50_000,
+                per_mille_to_14bit(50) as i64,
+                per_mille_to_14bit(50) as i64,
+            ),
+            (
+                "base-rectnagle-100x50-50-50cutspeed-95maxpw.out",
+                50_000,
+                per_mille_to_14bit(300) as i64,
+                per_mille_to_14bit(950) as i64,
+            ),
+        ];
+        for &(name, feed2, pmin, pmax) in cases {
+            let f = topwisdom::decode(&rect_fixture(name)).expect(name);
+            assert_eq!(f.body.len(), 394, "{name}");
+            let (c5, c0) = walk_c5_c0(&f.body);
+            assert!(
+                c5.iter().any(|&(s, v)| s == 2 && v == feed2),
+                "{name} c5 sub2 want {feed2} got {c5:?}"
+            );
+            assert!(
+                c5.iter().any(|&(s, v)| s == 4 && v == VENDOR_CUT_FEED_SUB4),
+                "{name} c5 sub4"
+            );
+            let id1 = c0.iter().find(|&&(id, _)| id == 1).map(|c| c.1);
+            let id2 = c0.iter().find(|&&(id, _)| id == 2).map(|c| c.1);
+            assert_eq!(id1, Some(pmin), "{name} c0 id1");
+            assert_eq!(id2, Some(pmax), "{name} c0 id2");
+
+            let path0 = first_path_offset(&f.body).expect("path");
+            let end = f.body.len() - BODY_SECTION_END.len();
+            let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
+            assert_eq!(
+                ops,
+                vec![
+                    PathOp::AbsXy { x: 0, y: 0 },
+                    PathOp::RelX {
+                        dx: 0,
+                        flag20: false
+                    },
+                    PathOp::PairA0 { a: 0, b: 50_000 },
+                    PathOp::PairA0 {
+                        a: 100_000,
+                        b: 50_000
+                    },
+                    PathOp::PairA0 { a: 100_000, b: 0 },
+                    PathOp::PairA0 { a: 0, b: 0 },
+                ],
+                "{name} path"
+            );
+            assert!(
+                !ops.iter().any(|o| matches!(
+                    o,
+                    PathOp::RelXy { .. }
+                        | PathOp::RelX {
+                            flag20: true,
+                            ..
+                        }
+                        | PathOp::RelY { .. }
+                )),
+                "{name}: no cut-flagged 81/a1/a2 on AABB rect"
+            );
+        }
+    }
+
+    #[test]
+    fn kb_save_100x50_rect_matches_vendor_c5_c0_and_a0_path() {
+        let lines = [
+            ";KB_OUT=RECT100",
+            ";KB_TW_LAYER=0 sub=-1 sMin=30 sMax=50",
+            "G0 X0 Y0",
+            "G1 X0 Y50 S50 F3000",
+            "G1 X100 Y50 S50 F3000",
+            "G1 X100 Y0 S50 F3000",
+            "G1 X0 Y0 S50 F3000",
+        ]
+        .map(str::to_string);
+        let bytes = build_save_out_from_gcode(&lines, "RECT100").expect("emit");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        let (c5, c0) = walk_c5_c0(&f.body);
+        assert!(c5.iter().any(|&(s, v)| s == 2 && v == 50_000), "{c5:?}");
+        assert!(
+            c5.iter()
+                .any(|&(s, v)| s == 4 && v == VENDOR_CUT_FEED_SUB4),
+            "{c5:?}"
+        );
+        assert_eq!(
+            c0.iter().find(|&&(id, _)| id == 1).map(|c| c.1),
+            Some(per_mille_to_14bit(300) as i64)
+        );
+        assert_eq!(
+            c0.iter().find(|&&(id, _)| id == 2).map(|c| c.1),
+            Some(per_mille_to_14bit(500) as i64)
+        );
+        let path0 = first_path_offset(&f.body).expect("path");
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
+        assert_eq!(
+            ops,
+            vec![
+                PathOp::AbsXy { x: 0, y: 0 },
+                PathOp::RelX {
+                    dx: 0,
+                    flag20: false
+                },
+                PathOp::PairA0 { a: 0, b: 50_000 },
+                PathOp::PairA0 {
+                    a: 100_000,
+                    b: 50_000
+                },
+                PathOp::PairA0 { a: 100_000, b: 0 },
+                PathOp::PairA0 { a: 0, b: 0 },
+            ]
+        );
+        let vendor = topwisdom::decode(&rect_fixture(
+            "base-rectnagle-100x50-50-50cutspeed-50maxpw.out",
+        ))
+        .unwrap();
+        let v0 = first_path_offset(&vendor.body).unwrap();
+        let vend = vendor.body.len() - BODY_SECTION_END.len();
+        assert_eq!(&f.body[path0..end], &vendor.body[v0..vend]);
     }
 
     #[test]

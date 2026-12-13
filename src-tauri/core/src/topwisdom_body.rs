@@ -823,6 +823,39 @@ pub fn polyline_path_ops(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) ->
     ops
 }
 
+/// AutoLaser axis-aligned outline (100×50 rect sweep): `0x80` + pad `0x82 00 00`
+/// then `0xa0` absolute corner waypoints — **no** cut-flagged Rel14 `0xa1`/`0xa2`.
+pub fn polyline_abs_a0_path_ops(start: (i64, i64), pts: &[(i64, i64)]) -> Vec<PathOp> {
+    let mut ops = Vec::with_capacity(2 + pts.len());
+    ops.push(PathOp::AbsXy {
+        x: start.0,
+        y: start.1,
+    });
+    ops.push(PathOp::RelX {
+        dx: 0,
+        flag20: false,
+    });
+    for &(a, b) in pts {
+        ops.push(PathOp::PairA0 { a, b });
+    }
+    ops
+}
+
+/// True when every step shares X or Y with the previous point (HV edges only).
+pub fn polyline_is_axis_aligned(start: (i64, i64), pts: &[(i64, i64)]) -> bool {
+    if pts.is_empty() {
+        return false;
+    }
+    let mut cur = start;
+    for &p in pts {
+        if p.0 != cur.0 && p.1 != cur.1 {
+            return false;
+        }
+        cur = p;
+    }
+    true
+}
+
 /// Bytes for [`polyline_path_ops`].
 pub fn encode_rel_polyline(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) -> Vec<u8> {
     encode_path_ops(&polyline_path_ops(start, pts, flag20))
@@ -842,7 +875,10 @@ pub fn hatch_path_ops(segs: &[(i64, i64, i64, i64)]) -> Vec<PathOp> {
         .collect()
 }
 
-/// Walk Abs/Rel ops into absolute µm ( PairA0 skipped ).
+/// Walk Abs/Rel/`0xa0` ops into absolute µm.
+///
+/// `PairA0` is treated as an absolute waypoint (vendor rect outlines and hatch
+/// segment ends both store absolute µm in the two 35-bit fields).
 pub fn reconstruct_path_xy(ops: &[PathOp]) -> Vec<(i64, i64)> {
     let mut x = 0i64;
     let mut y = 0i64;
@@ -867,7 +903,11 @@ pub fn reconstruct_path_xy(ops: &[PathOp]) -> Vec<(i64, i64)> {
                 y += dy;
                 out.push((x, y));
             }
-            PathOp::PairA0 { .. } => {}
+            PathOp::PairA0 { a, b } => {
+                x = a;
+                y = b;
+                out.push((x, y));
+            }
         }
     }
     out
