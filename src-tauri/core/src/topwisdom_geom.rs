@@ -530,6 +530,19 @@ mod tests {
         assert_eq!(inferred_e0_11(1), b.e0_11);
         assert_eq!(inferred_cd_sub(2), 4);
         assert_eq!(inferred_e0_11(2)[1], 5);
+        let h1 = crate::topwisdom_body::encode_follow_on_layer_header(&path_layer_header(1));
+        assert_eq!(&h1[2..5], &[0xCD, 0x01, 0x02]);
+        assert_eq!(&h1[7..15], &inferred_e0_11(1));
+        let h2 = crate::topwisdom_body::encode_follow_on_layer_header(&path_layer_header(2));
+        assert_eq!(&h2[2..5], &[0xCD, 0x01, 0x04]);
+        assert_eq!(&h2[7..15], &inferred_e0_11(2));
+    }
+
+    #[test]
+    fn save_rejects_travel_only_gcode() {
+        let lines = ["G0 X0 Y0", "G0 X10 Y0", "G1 X10 Y5 S0"].map(str::to_string);
+        let err = build_save_out_from_gcode(&lines, "DRY").unwrap_err();
+        assert!(err.contains("keine Schnitt"), "{err}");
     }
 
     #[test]
