@@ -751,7 +751,12 @@ pub fn encode_path_ops(ops: &[PathOp]) -> Vec<u8> {
 /// then falls back to the job extents box (see kizamu.out Range failure).
 pub const REL14_LIMIT: i64 = 0x1FFF;
 
-fn push_one_compact(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), flag20: bool) {
+/// Compact-move flag style.
+///
+/// - **Curve** (circle): every Rel gets `0x20` → `0xa1`/`0xa2`/`0xa3` (Tzoutput layer A).
+/// - **Line** (triangle/polyline): pure axis Rel keeps `0x20` (`0xa2`/`0xa3`); diagonal
+///   RelXy stays unflagged `0x81` (Tzoutput layer B outline).
+fn push_one_compact(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), curve: bool) {
     let dx = p.0 - cur.0;
     let dy = p.1 - cur.1;
     if dx == 0 && dy == 0 {
@@ -759,16 +764,26 @@ fn push_one_compact(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), 
     }
     debug_assert!(dx.abs() <= REL14_LIMIT && dy.abs() <= REL14_LIMIT);
     if dy == 0 {
-        ops.push(PathOp::RelX { dx, flag20 });
+        ops.push(PathOp::RelX {
+            dx,
+            flag20: true,
+        });
     } else if dx == 0 {
-        ops.push(PathOp::RelY { dy, flag20 });
+        ops.push(PathOp::RelY {
+            dy,
+            flag20: true,
+        });
     } else {
-        ops.push(PathOp::RelXy { dx, dy, flag20 });
+        ops.push(PathOp::RelXy {
+            dx,
+            dy,
+            flag20: curve,
+        });
     }
     *cur = p;
 }
 
-fn push_compact_or_abs(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), flag20: bool) {
+fn push_compact_or_abs(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), curve: bool) {
     let dx = p.0 - cur.0;
     let dy = p.1 - cur.1;
     if dx == 0 && dy == 0 {
@@ -786,26 +801,27 @@ fn push_compact_or_abs(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64
     };
     let steps = steps_x.max(steps_y).max(1);
     if steps == 1 {
-        push_one_compact(ops, cur, p, flag20);
+        push_one_compact(ops, cur, p, curve);
         return;
     }
     let origin = *cur;
     for i in 1..=steps {
         let nx = origin.0 + dx * i / steps;
         let ny = origin.1 + dy * i / steps;
-        push_one_compact(ops, cur, (nx, ny), flag20);
+        push_one_compact(ops, cur, (nx, ny), curve);
     }
     // Integer division can leave a 1 µm shortfall — snap to exact endpoint.
     if *cur != p {
-        push_one_compact(ops, cur, p, flag20);
+        push_one_compact(ops, cur, p, curve);
     }
 }
 
 /// Relative polyline after an absolute start (vendor emits `0x82 00 00` next).
 ///
-/// `pts` are absolute µm after the start point (not including start). `flag20`
-/// is applied to compact steps (circle uses `true` → `0xa1`).
-pub fn polyline_path_ops(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) -> Vec<PathOp> {
+/// `pts` are absolute µm after the start point (not including start).
+/// `curve=true` → circle style (all compact `0x20`); `false` → line style
+/// (`0xa2`/`0x81` like Tzoutput triangle outline).
+pub fn polyline_path_ops(start: (i64, i64), pts: &[(i64, i64)], curve: bool) -> Vec<PathOp> {
     let mut ops = vec![
         PathOp::AbsXy {
             x: start.0,
@@ -818,7 +834,7 @@ pub fn polyline_path_ops(start: (i64, i64), pts: &[(i64, i64)], flag20: bool) ->
     ];
     let mut cur = start;
     for &p in pts {
-        push_compact_or_abs(&mut ops, &mut cur, p, flag20);
+        push_compact_or_abs(&mut ops, &mut cur, p, curve);
     }
     ops
 }

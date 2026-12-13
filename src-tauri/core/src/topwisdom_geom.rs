@@ -18,12 +18,13 @@ pub const DEFAULT_CIRCLE_STEPS: u32 = 192;
 /// One canvas primitive in millimetres (y up).
 #[derive(Debug, Clone)]
 pub enum CanvasGeom {
-    /// Open or closed polyline. `flag20` → compact `0xa1`/`0xa2`/`0xa3`.
+    /// Open or closed polyline. `flag20`/`curve`: circle-style all-`0xa1` when true;
+    /// line-style `0x81`/`0xa2` (Tzoutput triangle) when false.
     Polyline {
         pts_mm: Vec<(f64, f64)>,
         flag20: bool,
     },
-    /// Sampled circle, start at `(cx+r, cy)`, CCW, `steps` compact moves.
+    /// Sampled circle, start at `(cx+r, cy)`, CCW, `steps` compact moves (`0xa1`).
     Circle {
         cx_mm: f64,
         cy_mm: f64,
@@ -194,6 +195,41 @@ pub fn canvas_geom_to_ops(geom: &[CanvasGeom], origin_mm: (f64, f64)) -> Vec<Pat
     out
 }
 
+/// Closed G1 chord ring → [`CanvasGeom::Circle`] when ≥ this many vertices.
+const CIRCLE_FIT_MIN_PTS: usize = 48;
+/// Max relative radius error for circle fit (vs mean r).
+const CIRCLE_FIT_R_TOL: f64 = 0.02;
+/// Max gap (mm) between first/last point to treat as closed.
+const CIRCLE_FIT_CLOSE_MM: f64 = 0.05;
+
+/// Fit a circle to a closed polyline (SVG/G-code chord rings → vendor `0xa1` packing).
+pub fn fit_circle_mm(pts: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
+    let n = pts.len();
+    if n < CIRCLE_FIT_MIN_PTS {
+        return None;
+    }
+    let (x0, y0) = pts[0];
+    let (x1, y1) = pts[n - 1];
+    if (x0 - x1).hypot(y0 - y1) > CIRCLE_FIT_CLOSE_MM {
+        return None;
+    }
+    let body = &pts[..n - 1];
+    if body.len() < CIRCLE_FIT_MIN_PTS - 1 {
+        return None;
+    }
+    let cx = body.iter().map(|p| p.0).sum::<f64>() / body.len() as f64;
+    let cy = body.iter().map(|p| p.1).sum::<f64>() / body.len() as f64;
+    let rs: Vec<f64> = body.iter().map(|p| (p.0 - cx).hypot(p.1 - cy)).collect();
+    let r = rs.iter().sum::<f64>() / rs.len() as f64;
+    if r < 0.5 {
+        return None;
+    }
+    if rs.iter().any(|&ri| (ri - r).abs() / r > CIRCLE_FIT_R_TOL) {
+        return None;
+    }
+    Some((cx, cy, r))
+}
+
 /// Vendor `c5` sub=4 on 100×50 Cut sweeps (2026-12-13): always **100000**.
 /// `c5` sub=2 = cut speed in µm/s (= mm/s × 1000).
 pub const VENDOR_CUT_FEED_SUB4: i64 = 100_000;
@@ -284,10 +320,22 @@ impl LayerAcc {
             }
         }
         if self.poly.len() >= 2 {
-            self.geom.push(CanvasGeom::Polyline {
-                pts_mm: std::mem::take(&mut self.poly),
-                flag20: true,
-            });
+            let pts = std::mem::take(&mut self.poly);
+            // Closed chord ring → Circle (vendor 192×a1), else line-style 81/a2 polyline.
+            if let Some((cx, cy, r)) = fit_circle_mm(&pts) {
+                self.geom.push(CanvasGeom::Circle {
+                    cx_mm: cx,
+                    cy_mm: cy,
+                    r_mm: r,
+                    steps: DEFAULT_CIRCLE_STEPS,
+                    flag20: true,
+                });
+            } else {
+                self.geom.push(CanvasGeom::Polyline {
+                    pts_mm: pts,
+                    flag20: false,
+                });
+            }
         } else {
             self.poly.clear();
         }
@@ -597,7 +645,7 @@ mod tests {
 
     #[test]
     fn polyline_subdivides_when_step_exceeds_14bit() {
-        let ops = polyline_path_ops((0, 0), &[(20_000, 0)], true);
+        let ops = polyline_path_ops((0, 0), &[(20_000, 0)], false);
         // Start Abs only — long edge must be Rel14 chunks, not a mid-path Abs jump.
         assert!(matches!(ops[0], PathOp::AbsXy { x: 0, y: 0 }));
         assert!(!ops[2..].iter().any(|o| matches!(o, PathOp::AbsXy { .. })));
@@ -627,7 +675,7 @@ mod tests {
                     (14.601, 25.289),
                     (29.201, 50.578),
                 ],
-                flag20: true,
+                flag20: false, // line style → 81/a2 like Tzoutput triangle
             }],
         }];
         let bytes = build_job_out_from_canvas("TRI", &layers).expect("emit");
@@ -636,19 +684,22 @@ mod tests {
         let end = f.body.len() - BODY_SECTION_END.len();
         let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
         let n_abs = ops.iter().filter(|o| matches!(o, PathOp::AbsXy { .. })).count();
-        let n_rel = ops
+        let n81 = ops
             .iter()
-            .filter(|o| {
-                matches!(
-                    o,
-                    PathOp::RelXy { flag20: true, .. }
-                        | PathOp::RelX { flag20: true, .. }
-                        | PathOp::RelY { flag20: true, .. }
-                )
-            })
+            .filter(|o| matches!(o, PathOp::RelXy { flag20: false, .. }))
+            .count();
+        let n_a2 = ops
+            .iter()
+            .filter(|o| matches!(o, PathOp::RelX { flag20: true, .. }))
             .count();
         assert_eq!(n_abs, 1, "only polyline start Abs, got {n_abs}");
-        assert!(n_rel >= 20, "expected subdivided Rel cut steps, got {n_rel}");
+        assert!(n81 >= 10, "expected 0x81 diagonal Rel steps, got {n81}");
+        assert!(n_a2 >= 1, "pad 0x82 / axis Rel as 0xa2, got {n_a2}");
+        assert!(
+            !ops.iter()
+                .any(|o| matches!(o, PathOp::RelXy { flag20: true, .. })),
+            "line polyline must not emit circle-style 0xa1"
+        );
     }
 
     #[test]
@@ -1088,6 +1139,103 @@ mod tests {
         assert_eq!(ys[0], 50);
         assert_eq!(*ys.last().unwrap(), 50_000);
         assert!(ys.windows(2).all(|w| w[1] - w[0] == 50));
+    }
+
+    #[test]
+    fn gcode_chord_ring_becomes_circle_a1_not_polyline_81() {
+        // 64-gon ≈ circle → CanvasGeom::Circle → 192×a1 like Tzoutput layer A.
+        let mut lines = vec![
+            ";KB_OUT=CIR".into(),
+            ";KB_TW_LAYER=0 sub=-1 sMin=20 sMax=30".into(),
+            "G0 X20 Y10".into(),
+        ];
+        let (cx, cy, r) = (10.0, 10.0, 10.0);
+        let n = 64;
+        for i in 0..=n {
+            let t = std::f64::consts::TAU * (i as f64) / (n as f64);
+            let x = cx + r * t.cos();
+            let y = cy + r * t.sin();
+            lines.push(format!("G1 X{x:.5} Y{y:.5} S30 F6000"));
+        }
+        let layers = canvas_layers_from_gcode(&lines).expect("parse");
+        assert!(
+            matches!(layers[0].geom[0], CanvasGeom::Circle { .. }),
+            "expected Circle fit, got {:?}",
+            layers[0].geom[0]
+        );
+        let bytes = build_save_out_from_gcode(&lines, "CIR").expect("emit");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        let path0 = first_path_offset(&f.body).expect("path");
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
+        let n_a1 = ops
+            .iter()
+            .filter(|o| matches!(o, PathOp::RelXy { flag20: true, .. }))
+            .count();
+        assert_eq!(n_a1, DEFAULT_CIRCLE_STEPS as usize);
+        let (name, w, h) = inspect_out_file(&bytes).expect("inspect");
+        assert_eq!(name, "CIR");
+        assert!((w - 20.0).abs() < 0.05, "w={w}");
+        assert!((h - 20.0).abs() < 0.05, "h={h}");
+    }
+
+    #[test]
+    fn canvas_circle_triangle_placement_matches_tzoutput_extents() {
+        // Same placement as vendor: circle at (r,r), triangle below → ±72.612×±128.791.
+        let r = 36.306;
+        let layers = [
+            CanvasLayer {
+                header: path_layer_header_at(1, 0, false, cut_params_from_layer_smin_smax(20.0, 30.0, 6000.0)),
+                geom: vec![CanvasGeom::Circle {
+                    cx_mm: r,
+                    cy_mm: r,
+                    r_mm: r,
+                    steps: DEFAULT_CIRCLE_STEPS,
+                    flag20: true,
+                }],
+            },
+            CanvasLayer {
+                header: path_layer_header_at(3, 1, true, engrave_params_from_layer_smin_smax(0.0, 20.0, 18000.0)),
+                geom: vec![
+                    CanvasGeom::Polyline {
+                        pts_mm: vec![
+                            (36.306, 72.612),
+                            (72.612, 128.791),
+                            (0.0, 128.791),
+                            (36.306, 72.612),
+                        ],
+                        flag20: false,
+                    },
+                    CanvasGeom::Hatch {
+                        segs_mm: vec![((10.0, 90.0), (60.0, 90.0))],
+                    },
+                ],
+            },
+        ];
+        let bytes = build_job_out_from_canvas("TZ", &layers).expect("emit");
+        let (_n, w, h) = inspect_out_file(&bytes).expect("inspect");
+        assert!((w - 72.612).abs() < 0.02, "w={w}");
+        assert!((h - 128.791).abs() < 0.02, "h={h}");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        let path0 = first_path_offset(&f.body).expect("path0");
+        let layer_b_at = f.body[path0..]
+            .windows(2)
+            .position(|w| w == [op::MARKER, 0x02])
+            .map(|i| path0 + i)
+            .expect("e2");
+        let circle = decode_path_ops(&f.body[path0..layer_b_at]).expect("circle");
+        let n_a1 = circle
+            .iter()
+            .filter(|o| matches!(o, PathOp::RelXy { flag20: true, .. }))
+            .count();
+        assert_eq!(n_a1, DEFAULT_CIRCLE_STEPS as usize);
+        // Layer B polyline uses line-style 81 (not a1).
+        let path1 = layer_b_at + 80;
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let layer_b = decode_path_ops(&f.body[path1..end]).expect("B");
+        assert!(layer_b
+            .iter()
+            .any(|o| matches!(o, PathOp::RelXy { flag20: false, .. })));
     }
 
     #[test]
