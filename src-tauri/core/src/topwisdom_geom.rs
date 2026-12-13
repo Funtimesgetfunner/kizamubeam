@@ -530,9 +530,59 @@ mod tests {
     }
 
     #[test]
-    fn polyline_restarts_abs_when_step_exceeds_14bit() {
+    fn polyline_subdivides_when_step_exceeds_14bit() {
         let ops = polyline_path_ops((0, 0), &[(20_000, 0)], true);
-        assert!(ops.iter().any(|o| matches!(o, PathOp::AbsXy { x: 20_000, .. })));
+        // Start Abs only — long edge must be Rel14 chunks, not a mid-path Abs jump.
+        assert!(matches!(ops[0], PathOp::AbsXy { x: 0, y: 0 }));
+        assert!(!ops[2..].iter().any(|o| matches!(o, PathOp::AbsXy { .. })));
+        assert!(ops.iter().any(|o| matches!(
+            o,
+            PathOp::RelX {
+                flag20: true,
+                ..
+            }
+        )));
+        let xy = reconstruct_path_xy(&ops);
+        assert_eq!(*xy.last().unwrap(), (20_000, 0));
+    }
+
+    #[test]
+    fn long_triangle_edges_emit_cut_flagged_rel_not_abs_only() {
+        // Inkscape "triangle" hex path edges ~29 mm — same failure mode as kizamu.out L-B.
+        let layers = [CanvasLayer {
+            header: path_layer_header(0),
+            geom: vec![CanvasGeom::Polyline {
+                pts_mm: vec![
+                    (29.201, 50.578),
+                    (43.803, 25.289),
+                    (58.403, 0.0),
+                    (29.201, 0.0),
+                    (0.0, 0.0),
+                    (14.601, 25.289),
+                    (29.201, 50.578),
+                ],
+                flag20: true,
+            }],
+        }];
+        let bytes = build_job_out_from_canvas("TRI", &layers).expect("emit");
+        let f = topwisdom::decode(&bytes).expect("decode");
+        let path0 = first_path_offset(&f.body).expect("path0");
+        let end = f.body.len() - BODY_SECTION_END.len();
+        let ops = decode_path_ops(&f.body[path0..end]).expect("ops");
+        let n_abs = ops.iter().filter(|o| matches!(o, PathOp::AbsXy { .. })).count();
+        let n_rel = ops
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    PathOp::RelXy { flag20: true, .. }
+                        | PathOp::RelX { flag20: true, .. }
+                        | PathOp::RelY { flag20: true, .. }
+                )
+            })
+            .count();
+        assert_eq!(n_abs, 1, "only polyline start Abs, got {n_abs}");
+        assert!(n_rel >= 20, "expected subdivided Rel cut steps, got {n_rel}");
     }
 
     #[test]

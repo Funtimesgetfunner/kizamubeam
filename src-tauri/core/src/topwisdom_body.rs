@@ -744,25 +744,20 @@ pub fn encode_path_ops(ops: &[PathOp]) -> Vec<u8> {
     ops.iter().flat_map(|o| encode_path_op(*o)).collect()
 }
 
-/// Signed 14-bit compact-move range (`0x81`/`0x82`/`0x83`). Wider steps restart
-/// with a new `0x80` (see [`polyline_path_ops`]).
+/// Signed 14-bit compact-move range (`0x81`/`0x82`/`0x83`).
+///
+/// Longer polyline edges are **subdivided** into Rel14 steps (Tzoutput triangle
+/// outline). A mid-path `0x80` Abs jump alone is not cut-flagged — panel Range
+/// then falls back to the job extents box (see kizamu.out Range failure).
 pub const REL14_LIMIT: i64 = 0x1FFF;
 
-fn push_compact_or_abs(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), flag20: bool) {
+fn push_one_compact(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), flag20: bool) {
     let dx = p.0 - cur.0;
     let dy = p.1 - cur.1;
     if dx == 0 && dy == 0 {
         return;
     }
-    if dx.abs() > REL14_LIMIT || dy.abs() > REL14_LIMIT {
-        ops.push(PathOp::AbsXy { x: p.0, y: p.1 });
-        ops.push(PathOp::RelX {
-            dx: 0,
-            flag20: false,
-        });
-        *cur = p;
-        return;
-    }
+    debug_assert!(dx.abs() <= REL14_LIMIT && dy.abs() <= REL14_LIMIT);
     if dy == 0 {
         ops.push(PathOp::RelX { dx, flag20 });
     } else if dx == 0 {
@@ -771,6 +766,39 @@ fn push_compact_or_abs(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64
         ops.push(PathOp::RelXy { dx, dy, flag20 });
     }
     *cur = p;
+}
+
+fn push_compact_or_abs(ops: &mut Vec<PathOp>, cur: &mut (i64, i64), p: (i64, i64), flag20: bool) {
+    let dx = p.0 - cur.0;
+    let dy = p.1 - cur.1;
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let steps_x = if dx.abs() <= REL14_LIMIT {
+        1
+    } else {
+        (dx.abs() + REL14_LIMIT - 1) / REL14_LIMIT
+    };
+    let steps_y = if dy.abs() <= REL14_LIMIT {
+        1
+    } else {
+        (dy.abs() + REL14_LIMIT - 1) / REL14_LIMIT
+    };
+    let steps = steps_x.max(steps_y).max(1);
+    if steps == 1 {
+        push_one_compact(ops, cur, p, flag20);
+        return;
+    }
+    let origin = *cur;
+    for i in 1..=steps {
+        let nx = origin.0 + dx * i / steps;
+        let ny = origin.1 + dy * i / steps;
+        push_one_compact(ops, cur, (nx, ny), flag20);
+    }
+    // Integer division can leave a 1 µm shortfall — snap to exact endpoint.
+    if *cur != p {
+        push_one_compact(ops, cur, p, flag20);
+    }
 }
 
 /// Relative polyline after an absolute start (vendor emits `0x82 00 00` next).
@@ -1450,6 +1478,30 @@ mod tests {
         // From the real file: a0 00 00 0c 7e 35 = 212789
         let o = offset(212_789);
         assert_eq!(o, vec![0xA0, 0x00, 0x00, 0x0C, 0x7E, 0x35]);
+    }
+
+    #[test]
+    fn polyline_subdivides_long_edge_into_rel14() {
+        let ops = polyline_path_ops((0, 0), &[(29_201, 0)], true);
+        assert!(matches!(ops[0], PathOp::AbsXy { x: 0, y: 0 }));
+        assert_eq!(
+            ops.iter()
+                .filter(|o| matches!(o, PathOp::AbsXy { .. }))
+                .count(),
+            1
+        );
+        let rel: Vec<_> = ops
+            .iter()
+            .filter_map(|o| match *o {
+                PathOp::RelX { dx, flag20: true } => Some(dx),
+                _ => None,
+            })
+            .collect();
+        assert!(rel.len() >= 2, "29 mm edge needs ≥2 RelX steps, got {rel:?}");
+        assert!(rel.iter().all(|d| d.abs() <= REL14_LIMIT));
+        assert_eq!(rel.iter().sum::<i64>(), 29_201);
+        let xy = reconstruct_path_xy(&ops);
+        assert_eq!(*xy.last().unwrap(), (29_201, 0));
     }
 
     #[test]
