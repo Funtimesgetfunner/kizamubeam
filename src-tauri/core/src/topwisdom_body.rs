@@ -1176,8 +1176,8 @@ mod tests {
 
     #[test]
     fn fixture_has_no_standalone_move_opcodes_before_section_end() {
-        // Bytes 0x80/0x82 inside square69 sit in the c0/padding region, not as
-        // move records immediately before e2 02 — do not treat them as a polyline.
+        // Scaffold tail has all-zero 0x80/0x82 records (walk_rect_scaffold_body);
+        // they are not immediately before e2 02 and are not a design polyline.
         let f = crate::topwisdom::decode(EMBEDDED_SQUARE69_OUT).expect("decode");
         let end = f
             .body
