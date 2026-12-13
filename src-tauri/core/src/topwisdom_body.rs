@@ -208,6 +208,159 @@ pub fn find_axis_extents(body: &[u8]) -> Vec<AxisExtent> {
     out
 }
 
+/// One delimited span in an AutoLaser rectangle/square scaffold body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScaffoldSpan {
+    pub at: usize,
+    pub kind: ScaffoldKind,
+    pub len: usize,
+}
+
+/// Sequential record kinds for [`walk_rect_scaffold_body`].
+///
+/// Lengths are empirical from `rectangle.out` / `square69.out` (identical
+/// skeleton). `E303` is an opaque blob until `dd 00 00`. Inner `e0 12` is not
+/// a standalone 3-byte `e0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaffoldKind {
+    E3Axis,
+    Pad9,
+    E303,
+    Dd,
+    D1,
+    E0(u8),
+    E305,
+    Cd,
+    C3,
+    Feed,
+    Param,
+    /// All-zero `0x80` (11 B) in the scaffold tail — not design geometry.
+    MoveFullZero,
+    /// All-zero `0x82` (3 B).
+    MoveXZero,
+    /// `a0` + two 5-byte fields (11 B).
+    A0Pair,
+    MarkerEnd,
+}
+
+fn e0_scaffold_len(id: u8) -> Option<usize> {
+    Some(match id {
+        0x00 => 3,
+        0x04 => 16,
+        0x05 => 12,
+        0x06 | 0x07 | 0x08 | 0x09 | 0x0C => 7,
+        0x0A | 0x0B | 0x0E => 3,
+        0x11 => 10,
+        0x16 => 23,
+        _ => return None,
+    })
+}
+
+/// Strict sequential walk of a 394-byte AutoLaser rect/square body.
+///
+/// Returns `Err` if the skeleton does not match (e.g. incomplete generated
+/// files). Both vendor fixtures yield the same [`ScaffoldKind`] sequence.
+pub fn walk_rect_scaffold_body(body: &[u8]) -> Result<Vec<ScaffoldSpan>, String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let n = body.len();
+    let take = |i: &mut usize, kind: ScaffoldKind, len: usize, out: &mut Vec<ScaffoldSpan>| -> Result<(), String> {
+        if *i + len > n {
+            return Err(format!(
+                "short {kind:?} at 0x{:04x} need {len} have {}",
+                *i,
+                n - *i
+            ));
+        }
+        out.push(ScaffoldSpan {
+            at: *i,
+            kind,
+            len,
+        });
+        *i += len;
+        Ok(())
+    };
+
+    for _ in 0..4 {
+        if i + 2 > n || body[i] != op::CONFIG || body[i + 1] != op::CONFIG_AXIS {
+            return Err(format!("expected e3 01 at 0x{i:04x}"));
+        }
+        take(&mut i, ScaffoldKind::E3Axis, 9, &mut out)?;
+    }
+    if i + 9 > n || body[i..i + 9].iter().any(|&b| b != 0) {
+        return Err(format!("expected 9-byte pad at 0x{i:04x}"));
+    }
+    take(&mut i, ScaffoldKind::Pad9, 9, &mut out)?;
+    if i + 2 > n || body[i] != op::CONFIG || body[i + 1] != 0x03 {
+        return Err(format!("expected e3 03 at 0x{i:04x}"));
+    }
+    let dd = body[i..]
+        .windows(3)
+        .position(|w| w == [0xDD, 0x00, 0x00])
+        .ok_or_else(|| "e3 03: no dd 00 00".to_string())?;
+    take(&mut i, ScaffoldKind::E303, dd, &mut out)?;
+
+    while i < n && (body[i] == 0xDD || body[i] == 0xD1) {
+        if body[i] == 0xDD {
+            take(&mut i, ScaffoldKind::Dd, 3, &mut out)?;
+        } else {
+            take(&mut i, ScaffoldKind::D1, 2, &mut out)?;
+        }
+    }
+    while i + 1 < n && body[i] == op::E_PARAM {
+        let id = body[i + 1];
+        let len = e0_scaffold_len(id).ok_or_else(|| format!("unknown e0 0x{id:02X} at 0x{i:04x}"))?;
+        take(&mut i, ScaffoldKind::E0(id), len, &mut out)?;
+        if id == 0x0B {
+            break;
+        }
+    }
+    while i + 8 <= n && body[i] == op::CONFIG && body[i + 1] == 0x05 {
+        take(&mut i, ScaffoldKind::E305, 8, &mut out)?;
+    }
+    if i < n && body[i] == 0xCD {
+        take(&mut i, ScaffoldKind::Cd, 3, &mut out)?;
+    }
+    while i + 1 < n && body[i] == op::E_PARAM {
+        let id = body[i + 1];
+        let len = e0_scaffold_len(id).ok_or_else(|| format!("unknown e0 0x{id:02X} at 0x{i:04x}"))?;
+        take(&mut i, ScaffoldKind::E0(id), len, &mut out)?;
+    }
+    if i < n && body[i] == op::FLAG_PARAM {
+        take(&mut i, ScaffoldKind::C3, 3, &mut out)?;
+    }
+    while i + 7 <= n && body[i] == op::FEED {
+        take(&mut i, ScaffoldKind::Feed, 7, &mut out)?;
+    }
+    while i + 4 <= n && body[i] == op::PARAM {
+        take(&mut i, ScaffoldKind::Param, 4, &mut out)?;
+    }
+    if i + 11 <= n && body[i] == op::MOVE_FULL {
+        take(&mut i, ScaffoldKind::MoveFullZero, 11, &mut out)?;
+    }
+    if i + 3 <= n && body[i] == op::MOVE_X_SHORT {
+        take(&mut i, ScaffoldKind::MoveXZero, 3, &mut out)?;
+    }
+    while i + 11 <= n && body[i] == op::OFFSET {
+        take(&mut i, ScaffoldKind::A0Pair, 11, &mut out)?;
+    }
+    if i + 2 <= n && body[i] == op::MARKER && body[i + 1] == 0x02 {
+        take(&mut i, ScaffoldKind::MarkerEnd, 2, &mut out)?;
+    }
+    if i + 1 < n && body[i] == op::E_PARAM {
+        let id = body[i + 1];
+        let len = e0_scaffold_len(id).ok_or_else(|| format!("unknown e0 0x{id:02X} at 0x{i:04x}"))?;
+        take(&mut i, ScaffoldKind::E0(id), len, &mut out)?;
+    }
+    if i != n {
+        return Err(format!(
+            "scaffold walk leftover at 0x{i:04x} of {n} (next {:02x?})",
+            body.get(i..i.saturating_add(8).min(n))
+        ));
+    }
+    Ok(out)
+}
+
 /// Error from scaffold reskin helpers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScaffoldError {
@@ -1217,6 +1370,44 @@ mod tests {
         assert!((w - 10.0).abs() < 1e-9, "w={w}");
         assert!((h - 10.0).abs() < 1e-9, "h={h}");
         assert!((max_s - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn autolaser_rect_and_square_share_full_scaffold_walk() {
+        let rect = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("rect");
+        let square = crate::topwisdom::decode(EMBEDDED_SQUARE69_OUT).expect("square");
+        let a = walk_rect_scaffold_body(&rect.body).expect("rect walk");
+        let b = walk_rect_scaffold_body(&square.body).expect("square walk");
+        assert_eq!(a.len(), 48);
+        assert_eq!(
+            a.iter().map(|s| (s.at, s.kind, s.len)).collect::<Vec<_>>(),
+            b.iter().map(|s| (s.at, s.kind, s.len)).collect::<Vec<_>>()
+        );
+        assert_eq!(a.iter().map(|s| s.len).sum::<usize>(), rect.body.len());
+        let zeros80 = a.iter().find(|s| s.kind == ScaffoldKind::MoveFullZero).unwrap();
+        assert!(rect.body[zeros80.at..zeros80.at + zeros80.len]
+            .iter()
+            .skip(1)
+            .all(|&x| x == 0));
+        let z82 = a.iter().find(|s| s.kind == ScaffoldKind::MoveXZero).unwrap();
+        assert_eq!(&rect.body[z82.at..z82.at + z82.len], &[0x82, 0, 0]);
+    }
+
+    #[test]
+    fn generated_100mm_all_walks_same_skeleton() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tl410-protocol/ground-truth/generated_100mm_all.out"
+        );
+        let data = std::fs::read(p).expect("generated_100mm_all.out (sibling tl410-protocol)");
+        let f = crate::topwisdom::decode(&data).expect("decode");
+        let w = walk_rect_scaffold_body(&f.body).expect("walk");
+        let rect = crate::topwisdom::decode(EMBEDDED_RECTANGLE_OUT).expect("rect");
+        let r = walk_rect_scaffold_body(&rect.body).expect("rect walk");
+        assert_eq!(
+            w.iter().map(|s| s.kind).collect::<Vec<_>>(),
+            r.iter().map(|s| s.kind).collect::<Vec<_>>()
+        );
     }
 
     #[test]
