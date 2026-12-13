@@ -2,8 +2,8 @@
 //!
 //! Shared Move/Frame path (Start **UI + rust gated**; Save/upload emit path layers):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
-//! - absolute `G0` / `$J=G90` / Frame corners → OnlineOperate **`0x2C` / `0x85`**
-//!   (AutoLaser Axis plane absolute; same packing as work-origin Home)
+//! - absolute `G0` / `$J=G90` / Frame·Contour → OnlineOperate **`0x2C` / `0x85`**
+//!   (Contour densifies chords + mid-stream fire without per-chord settle; endpoints settle)
 //! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) → [`build_out_from_gcode_lines`] (path/AABB)
 //! - **Start refused** (UI `topWisdomStartBlocker` + this module). When ungated, Start
 //!   must use the **same path builder** + Start-tail — **never**
@@ -40,6 +40,10 @@ const DEFAULT_BED_X_UM: i64 = 700_000;
 const DEFAULT_BED_Y_UM: i64 = 500_000;
 /// Axis Control absolute speed percent (`0x2C` / FUN_18000ab30) — matches Home smoke.
 const ABS_MOVE_SPEED_PCT: i32 = 100;
+/// Contour/Frame densify chord (mm). Hull corners alone look stair-stepped on curves.
+const FRAME_MAX_CHORD_MM: f64 = 0.8;
+/// Travel pace at 100% Axis Control for Contour stream (matches `feed_to_speed_pct`).
+const FRAME_SPEED_MM_PER_MIN_AT_100: f64 = 3000.0;
 
 struct SerialIo {
     port: Box<dyn serialport::SerialPort>,
@@ -457,17 +461,19 @@ impl<E: Events> TopWisdomStreamer<E> {
     fn run_frame(&mut self, lines: &[String], rx: &Receiver<Cmd>) {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
-        let Some(pts) = laser_off_path_mm(lines) else {
+        let Some(raw_pts) = laser_off_path_mm(lines) else {
             self.events.done(
                 false,
                 "TopWisdom: Rahmen nur ohne Laserleistung (S0) — Kontur mit S>0 abgelehnt.",
             );
             return;
         };
-        if pts.is_empty() {
+        if raw_pts.is_empty() {
             self.events.done(false, "TopWisdom: leerer Rahmen.");
             return;
         }
+        // Densify hull / AABB edges so Contour curves are not sparse stop-go chords.
+        let pts = densify_path_mm(&raw_pts, FRAME_MAX_CHORD_MM);
         let speed = lines
             .iter()
             .find_map(|l| parse_feed(l))
@@ -479,13 +485,21 @@ impl<E: Events> TopWisdomStreamer<E> {
         let start = (self.mpos[0], self.mpos[1]);
         let mut ok = true;
         let mut msg = String::new();
+        let last = pts.len().saturating_sub(1);
         for (i, &(x, y)) in pts.iter().enumerate() {
             if self.poll_cancel(rx) {
                 ok = false;
                 msg = "Abgebrochen".into();
                 break;
             }
-            if let Err(e) = self.goto_abs_mm(x, y, Some(rx), speed) {
+            // Settle only at first / last vertex; stream mid-chords without drain+poll wait.
+            let settle = i == 0 || i == last;
+            let r = if settle {
+                self.goto_abs_mm(x, y, Some(rx), speed)
+            } else {
+                self.goto_abs_mm_stream(x, y, Some(rx), speed)
+            };
+            if let Err(e) = r {
                 ok = false;
                 msg = e;
                 break;
@@ -640,6 +654,50 @@ impl<E: Events> TopWisdomStreamer<E> {
         self.goto_wire_um(x_um, y_um, rx, speed_pct)
     }
 
+    /// Contour mid-chord: fire `0x2C` without drain / position-wait (avoids stair-step pauses).
+    fn goto_abs_mm_stream(
+        &mut self,
+        x: f64,
+        y: f64,
+        rx: Option<&Receiver<Cmd>>,
+        speed_pct: i32,
+    ) -> Result<(), String> {
+        let (x_um, y_um) = self.bed_mm_to_wire_um(x, y);
+        let x_um = x_um.clamp(0, self.bed_x_um);
+        let y_um = y_um.clamp(0, self.bed_y_um);
+        let [tx, ty] = self.wire_um_to_bed_mm(x_um, y_um);
+        let dist = ((tx - self.mpos[0]).hypot(ty - self.mpos[1])).max(0.0);
+        if dist < 0.02 {
+            return Ok(());
+        }
+        let speed = speed_pct.clamp(1, 100);
+        self.sess.cmd_0x2c_fire(0, speed, true, x_um, y_um)?;
+        // Optimistic host MPos — no D1 12 poll between chords.
+        self.mpos[0] = tx;
+        self.mpos[1] = ty;
+        self.emit_status();
+        // Pace ≈ 75% of travel at commanded Axis %; keep floor tiny so densify stays fluid.
+        let mm_per_s =
+            (speed as f64 / 100.0) * (FRAME_SPEED_MM_PER_MIN_AT_100 / 60.0);
+        let pace_ms = if mm_per_s > 1e-6 {
+            ((dist / mm_per_s) * 1000.0 * 0.75).clamp(1.0, 45.0)
+        } else {
+            5.0
+        } as u64;
+        let mut left = pace_ms;
+        while left > 0 {
+            if let Some(rx) = rx {
+                if self.poll_cancel(rx) {
+                    return Err("Abgebrochen".into());
+                }
+            }
+            let slice = left.min(15);
+            std::thread::sleep(Duration::from_millis(slice));
+            left = left.saturating_sub(slice);
+        }
+        Ok(())
+    }
+
     /// Absolute goto in panel/wire µm (no bed↔origin remap). Used by `$H` work-origin.
     fn goto_wire_um(
         &mut self,
@@ -711,6 +769,46 @@ fn feed_to_speed_pct(feed_mm_min: Option<f64>) -> i32 {
     }
 }
 
+/// Insert midpoints so no segment exceeds `max_chord_mm` (Contour densify).
+fn densify_path_mm(pts: &[(f64, f64)], max_chord_mm: f64) -> Vec<(f64, f64)> {
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    if !(max_chord_mm.is_finite() && max_chord_mm > 0.0) {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len() * 2);
+    out.push(pts[0]);
+    for w in pts.windows(2) {
+        let (ax, ay) = w[0];
+        let (bx, by) = w[1];
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len = dx.hypot(dy);
+        if len <= max_chord_mm {
+            if out
+                .last()
+                .is_none_or(|&(x, y)| (x - bx).abs() > 1e-9 || (y - by).abs() > 1e-9)
+            {
+                out.push((bx, by));
+            }
+            continue;
+        }
+        let n = (len / max_chord_mm).ceil() as usize;
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            let p = (ax + dx * t, ay + dy * t);
+            if out
+                .last()
+                .is_none_or(|&(x, y)| (x - p.0).abs() > 1e-9 || (y - p.1).abs() > 1e-9)
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// Absolute G0/G1 path with no cutting power (S missing or S0). Work = machine mm for TopWisdom.
 fn laser_off_path_mm(lines: &[String]) -> Option<Vec<(f64, f64)>> {
     let mut out = Vec::new();
@@ -758,4 +856,30 @@ fn laser_off_path_mm(lines: &[String]) -> Option<Vec<(f64, f64)>> {
 /// Always [`build_out_from_gcode_lines`] — never `build_centred_job_out`.
 fn start_or_save_out_bytes(lines: &[String], default_name: &str) -> Result<Vec<u8>, String> {
     build_out_from_gcode_lines(lines, default_name)
+}
+
+#[cfg(test)]
+mod densify_tests {
+    use super::densify_path_mm;
+
+    #[test]
+    fn densify_splits_long_edge() {
+        let pts = [(0.0, 0.0), (10.0, 0.0)];
+        let d = densify_path_mm(&pts, 2.0);
+        assert!(d.len() >= 6, "expected ≥5 segments → ≥6 pts, got {}", d.len());
+        assert!((d[0].0 - 0.0).abs() < 1e-9 && (d[0].1 - 0.0).abs() < 1e-9);
+        let last = *d.last().unwrap();
+        assert!((last.0 - 10.0).abs() < 1e-9 && (last.1 - 0.0).abs() < 1e-9);
+        for w in d.windows(2) {
+            let len = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            assert!(len <= 2.0 + 1e-6, "chord {len} > 2mm");
+        }
+    }
+
+    #[test]
+    fn densify_keeps_short_path() {
+        let pts = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5)];
+        let d = densify_path_mm(&pts, 0.8);
+        assert_eq!(d.len(), 3);
+    }
 }

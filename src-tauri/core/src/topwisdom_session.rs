@@ -491,6 +491,30 @@ impl<T: TopWisdomTransport> Session<T> {
         Ok(rx)
     }
 
+    /// Contour/Frame stream: TX `0x2C` only — no exchange settle / `drain_rx`.
+    ///
+    /// Per-chord `cmd_0x2c` + position wait is what made Contour look stair-stepped vs
+    /// LightBurn. Caller paces by travel estimate and settles only at endpoints.
+    pub fn cmd_0x2c_fire(
+        &mut self,
+        lead_um: i64,
+        speed_percent: i32,
+        abs_mode: bool,
+        x_um: i64,
+        y_um: i64,
+    ) -> Result<(), String> {
+        if !self.connected {
+            return Err("not connected".into());
+        }
+        self.tx_logical(&encode_cmd_0x2c(
+            lead_um,
+            speed_percent,
+            abs_mode,
+            x_um,
+            y_um,
+        ))
+    }
+
     /// Read leftover RX after a motion/online frame (non-fatal).
     pub fn drain_rx(&mut self) {
         std::thread::sleep(self.read_settle);
@@ -760,6 +784,27 @@ mod tests {
             .send_out_file_ex(&[0x01], true, Some(&cancel))
             .expect_err("cancelled");
         assert!(err.contains("cancel"));
+    }
+
+    #[test]
+    fn cmd_0x2c_fire_tx_only_no_drain() {
+        let mut io = ScriptedTransport::default();
+        io.on_next_write(&[]); // keepalive
+        let mut params = d4_value(0x26, 700_000);
+        params.extend_from_slice(&d4_value(0x36, 500_000));
+        io.on_next_write(&params);
+        let mut ver = vec![0xD4, 0x01, 0x05, 0x7F];
+        ver.extend_from_slice(b"V.FIRE");
+        ver.push(0xFF);
+        io.on_next_write(&ver);
+        // Fire: no scripted RX — would hang if exchange/drain ran.
+        let mut sess = Session::new(io).with_timeouts(Duration::ZERO, Duration::from_millis(50));
+        sess.connect().expect("connect");
+        sess.cmd_0x2c_fire(0, 100, true, 1000, 2000)
+            .expect("fire");
+        let io = sess.into_transport();
+        let expected = xor_frame(&encode_cmd_0x2c(0, 100, true, 1000, 2000), XOR_KEY_DEFAULT);
+        assert_eq!(io.tx.last().unwrap(), &expected);
     }
 
     #[test]
