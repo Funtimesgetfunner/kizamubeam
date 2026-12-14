@@ -1,0 +1,296 @@
+{
+ "format": "kizamubeam-catalog",
+ "version": 1,
+ "generated": "2026-12-14T01:39:29.393Z",
+ "packs": [
+  {
+   "id": "org.kizamubeam.box-composer",
+   "version": "0.1.1",
+   "minApp": "2.9.0-rc.3",
+   "name": {
+    "en": "Box composer",
+    "de": "Box-Composer",
+    "es": "Compositor de cajas",
+    "it": "Compositore di scatole",
+    "pt-BR": "Compositor de caixas"
+   },
+   "description": {
+    "en": "Box with freely placed inner walls.",
+    "de": "Kasten mit frei gesetzten Innenwänden.",
+    "es": "Caja con paredes interiores colocadas libremente.",
+    "it": "Scatola con pareti interne posizionate liberamente.",
+    "pt-BR": "Caixa com paredes internas posicionadas livremente."
+   },
+   "author": "Asiak3",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "js"
+   ],
+   "pluginApi": 1,
+   "codeSize": 40726,
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/box-composer",
+   "file": "org.kizamubeam.box-composer.kzp",
+   "sha256": "1241d7628aad27cd1e3ab6ff1acba31f22a1c67b94e411d170c3f8ea9618a7f2",
+   "size": 78484
+  },
+  {
+   "id": "org.kizamubeam.example",
+   "version": "1.1.0",
+   "minApp": "1.2.1-beta",
+   "name": {
+    "en": "Example pack",
+    "de": "Beispielpaket"
+   },
+   "description": {
+    "en": "Shows every kind of content a pack can hold. The values are examples, not measured settings.",
+    "de": "Zeigt alle Inhalte, die ein Paket haben kann. Die Werte sind Beispiele, keine gemessenen Einstellungen."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/blob/main/docs/packs.md",
+   "devices": 1,
+   "templates": 1,
+   "materials": 2,
+   "assets": 3,
+   "plugins": 0,
+   "file": "org.kizamubeam.example.kzp",
+   "sha256": "3dfb647e2fb6c1070e9933994c5119a228204f9199e8b2f960f06661b999e900",
+   "size": 5031
+  },
+  {
+   "id": "org.kizamubeam.game-board",
+   "version": "1.0.0",
+   "name": {
+    "en": "Chessboard and game boards",
+    "de": "Schachbrett und Spielbretter",
+    "it": "Scacchiera e tavolieri",
+    "es": "Tablero de ajedrez y juegos",
+    "pt-BR": "Tabuleiro de xadrez e jogos"
+   },
+   "description": {
+    "en": "Chessboards, draughts boards and any n × m board: dark squares filled, hatched, crossed or as a small checkerboard, with coordinates on the border.",
+    "de": "Schachbretter, Damebretter und beliebige n × m Bretter: dunkle Felder gefüllt, schraffiert, gekreuzt oder als kleines Schachbrett, mit Koordinaten am Rand.",
+    "it": "Scacchiere, damiere e qualsiasi tavoliere n × m: caselle scure piene, tratteggiate, incrociate o come piccola scacchiera, con coordinate sul bordo."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/game-board",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "js"
+   ],
+   "pluginApi": 1,
+   "codeSize": 5644,
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/game-board",
+   "file": "org.kizamubeam.game-board.kzp",
+   "sha256": "25d3d6c9662decbd3d195ef9f513fc623f67f8537467bdc8d53b4445168c9529",
+   "size": 14490
+  },
+  {
+   "id": "org.kizamubeam.hole-plate",
+   "version": "1.0.0",
+   "name": {
+    "en": "Hole plate (example plugin)",
+    "de": "Lochplatte (Beispiel-Plugin)",
+    "it": "Piastra forata (plugin di esempio)"
+   },
+   "description": {
+    "en": "Example of a generator plugin in Rust/WebAssembly: a plate with a square or hexagonal pattern of holes.",
+    "de": "Beispiel für ein Generator-Plugin in Rust/WebAssembly: eine Platte mit quadratischem oder sechseckigem Lochmuster.",
+    "it": "Esempio di plugin generatore in Rust/WebAssembly: una piastra con uno schema di fori quadrato o esagonale."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/hole-plate",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "wasm"
+   ],
+   "pluginApi": 1,
+   "codeSize": 151049,
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/hole-plate",
+   "file": "org.kizamubeam.hole-plate.kzp",
+   "sha256": "65cd20026681e02d2ebd6b88682923383d9d4bec8bd25ea4d4191b137f69aebf",
+   "size": 206979
+  },
+  {
+   "id": "org.kizamubeam.jigsaw",
+   "version": "1.0.0",
+   "name": {
+    "en": "Jigsaw puzzle",
+    "de": "Puzzle",
+    "it": "Puzzle",
+    "es": "Rompecabezas",
+    "pt-BR": "Quebra-cabeça"
+   },
+   "description": {
+    "en": "Jigsaw puzzle generator: interlocking pieces from a seed, each edge cut once, optional frame and piece numbers.",
+    "de": "Puzzle-Generator: ineinandergreifende Teile aus einem Startwert, jede Kante wird nur einmal geschnitten, auf Wunsch mit Rahmen und Teilenummern.",
+    "it": "Generatore di puzzle: pezzi a incastro da un seme, ogni bordo tagliato una sola volta, cornice e numeri dei pezzi a scelta."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/jigsaw",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "js"
+   ],
+   "pluginApi": 1,
+   "codeSize": 6149,
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/jigsaw",
+   "file": "org.kizamubeam.jigsaw.kzp",
+   "sha256": "044b0a02ea8dcb15a8ee117321df4f0ea29cb3f957cc1e6610410fa40c198054",
+   "size": 14060
+  },
+  {
+   "id": "org.kizamubeam.layered-art",
+   "version": "1.0.0",
+   "name": {
+    "en": "Layered art",
+    "de": "Schichtbild",
+    "it": "Arte a strati"
+   },
+   "description": {
+    "en": "Turns a logo, drawing or photo into stacked plates that are cut and glued on top of each other for depth.",
+    "de": "Macht aus einem Logo, einer Zeichnung oder einem Foto gestapelte Platten, die geschnitten und für Tiefe übereinander geklebt werden.",
+    "it": "Trasforma un logo, un disegno o una foto in pannelli sovrapposti, tagliati e incollati uno sull'altro per dare profondità."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/layered-art",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "js"
+   ],
+   "pluginApi": 1,
+   "codeSize": 12700,
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/layered-art",
+   "file": "org.kizamubeam.layered-art.kzp",
+   "sha256": "7ce0d85660df8261195c17b89f6169ffe2ea5b08cbf6fe706b0def6635a4ed18",
+   "size": 25812
+  },
+  {
+   "id": "org.kizamubeam.ruler",
+   "version": "1.0.0",
+   "name": {
+    "en": "Rulers and scales",
+    "de": "Lineale und Skalen",
+    "it": "Righelli e scale",
+    "es": "Reglas y escalas",
+    "pt-BR": "Réguas e escalas"
+   },
+   "description": {
+    "en": "Straight rulers (metric or inch), protractors and scale dials with engraved ticks and numbers at their exact positions.",
+    "de": "Gerade Lineale (metrisch oder Zoll), Winkelmesser und Skalenscheiben mit gravierten Strichen und Zahlen an den genauen Positionen.",
+    "it": "Righelli dritti (metrici o in pollici), goniometri e quadranti con tacche e numeri incisi nelle posizioni esatte."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/ruler",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "js"
+   ],
+   "pluginApi": 1,
+   "codeSize": 7441,
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/ruler",
+   "file": "org.kizamubeam.ruler.kzp",
+   "sha256": "21e2e3afa634d47629a5f5a7168019b0879438e263c0b2061d73581cbb3e3966",
+   "size": 21288
+  },
+  {
+   "id": "org.kizamubeam.stencil-bridges",
+   "version": "1.0.0",
+   "name": {
+    "en": "Stencil bridges",
+    "de": "Schablonenstege",
+    "it": "Ponti per stencil",
+    "es": "Puentes para plantillas",
+    "pt-BR": "Pontes para estêncil"
+   },
+   "description": {
+    "en": "Bridges for the inner parts of letters and shapes, so they do not fall out of a stencil.",
+    "de": "Stege für die Innenteile von Buchstaben und Formen, damit sie nicht aus der Schablone fallen.",
+    "it": "Ponti per le parti interne di lettere e forme, così non cadono dallo stencil.",
+    "es": "Puentes para las partes interiores de letras y formas, para que no se caigan de la plantilla.",
+    "pt-BR": "Pontes para as partes internas de letras e formas, para que não caiam do estêncil."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/stencil-bridges",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "js"
+   ],
+   "pluginApi": 1,
+   "codeSize": 3350,
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/stencil-bridges",
+   "file": "org.kizamubeam.stencil-bridges.kzp",
+   "sha256": "a6216e730d36b5d146aa0d9e173295bafe4a6feb02cb95674bd2e4fa240ce6b8",
+   "size": 12980
+  },
+  {
+   "id": "org.kizamubeam.street-map",
+   "version": "1.0.3",
+   "name": {
+    "en": "Street map",
+    "de": "Stadtplan",
+    "it": "Mappa stradale",
+    "es": "Mapa de calles",
+    "fr": "Plan de ville",
+    "pt-BR": "Mapa de ruas"
+   },
+   "description": {
+    "en": "Engravable map of a place from OpenStreetMap: roads, water, railways, parks and buildings on a cut plate.",
+    "de": "Gravierbarer Plan eines Ortes aus OpenStreetMap: Straßen, Wasser, Bahnen, Parks und Gebäude auf einer geschnittenen Platte.",
+    "it": "Mappa incidibile di un luogo da OpenStreetMap: strade, acqua, ferrovie, parchi ed edifici su una lastra tagliata.",
+    "es": "Mapa grabable de un lugar a partir de OpenStreetMap: calles, agua, vías férreas, parques y edificios en una placa cortada.",
+    "fr": "Plan gravable d'un lieu à partir d'OpenStreetMap : rues, eau, voies ferrées, parcs et bâtiments sur une plaque découpée.",
+    "pt-BR": "Mapa gravável de um lugar a partir do OpenStreetMap: ruas, água, ferrovias, parques e prédios em uma placa cortada."
+   },
+   "author": "KizamuBeam",
+   "homepage": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/street-map",
+   "devices": 0,
+   "templates": 0,
+   "materials": 0,
+   "assets": 0,
+   "plugins": 1,
+   "runtimes": [
+    "js"
+   ],
+   "pluginApi": 1,
+   "codeSize": 8169,
+   "network": [
+    "nominatim.openstreetmap.org",
+    "overpass-api.de",
+    "overpass.openstreetmap.fr",
+    "overpass.private.coffee"
+   ],
+   "source": "https://github.com/KizamuBeam/kizamubeam/tree/main/plugins/street-map",
+   "file": "org.kizamubeam.street-map.kzp",
+   "sha256": "cbbc0a6ad20503e56f748d014d5281f1824bcd16f0ee4c3ada0087427ae1b2cf",
+   "size": 28569
+  }
+ ]
+}
