@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "kizamubeam"
-version = "0.1.0-beta.1"
+version = "0.2.0-beta.1"
 dependencies = [
  "dirs",
  "fontdb",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "kizamubeam-core"
-version = "0.1.0-beta.1"
+version = "0.2.0-beta.1"
 dependencies = [
  "rayon",
  "serde",

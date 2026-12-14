@@ -25,11 +25,12 @@ const V = '\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.]+)?';
 const TARGETS = [
   { file: 'package.json', re: new RegExp(`^(  "version": ")(${V})(")`, 'm'), count: 1, app: true },
   // root version and packages[""].version
-  { file: 'package-lock.json', re: new RegExp(`^(  "version": ")(${V})(")|^(      "version": ")(${V})(")(?=,\\n      "license")`, 'gm'), count: 2, app: true },
+  // CRLF-safe: Windows checkouts use \r\n; look ahead tolerates optional \r.
+  { file: 'package-lock.json', re: new RegExp(`^(  "version": ")(${V})(")|^(      "version": ")(${V})(")(?=,\\r?\\n      "license")`, 'gm'), count: 2, app: true },
   { file: 'src-tauri/tauri.conf.json', re: new RegExp(`^(  "version": ")(${V})(")`, 'm'), count: 1, app: true },
-  { file: 'src-tauri/Cargo.toml', re: new RegExp(`(\\[package\\]\\nname = "kizamubeam"\\nversion = ")(${V})(")`), count: 1, app: true },
-  { file: 'src-tauri/core/Cargo.toml', re: new RegExp(`(\\[package\\]\\nname = "kizamubeam-core"\\nversion = ")(${V})(")`), count: 1, app: true },
-  { file: 'src-tauri/Cargo.lock', re: new RegExp(`(name = "kizamubeam(?:-core)?"\\nversion = ")(${V})(")`, 'g'), count: 2, app: true },
+  { file: 'src-tauri/Cargo.toml', re: new RegExp(`(\\[package\\]\\r?\\nname = "kizamubeam"\\r?\\nversion = ")(${V})(")`), count: 1, app: true },
+  { file: 'src-tauri/core/Cargo.toml', re: new RegExp(`(\\[package\\]\\r?\\nname = "kizamubeam-core"\\r?\\nversion = ")(${V})(")`), count: 1, app: true },
+  { file: 'src-tauri/Cargo.lock', re: new RegExp(`(name = "kizamubeam(?:-core)?"\\r?\\nversion = ")(${V})(")`, 'g'), count: 2, app: true },
   { file: 'README.md', re: /(Current version: \*\*)(\d+\.\d+\.\d+)(\*\*)/, count: 1 },
   { file: 'README.de.md', re: /(Aktuelle Version: \*\*)(\d+\.\d+\.\d+)(\*\*)/, count: 1 },
   { file: 'README.it.md', re: /(Versione attuale: \*\*)(\d+\.\d+\.\d+)(\*\*)/, count: 1 },
