@@ -15,6 +15,9 @@ use crate::topwisdom_body::{
 /// Vendor circle used ~192 compact steps (r ≈ 36.3 mm).
 pub const DEFAULT_CIRCLE_STEPS: u32 = 192;
 
+/// AutoLaser Engrave accuracy / hatch pitch (TzOutput layer B, `base-rectnagle-engrave`).
+pub const ENGRAVE_HATCH_PITCH_MM: f64 = 0.05;
+
 /// One canvas primitive in millimetres (y up).
 #[derive(Debug, Clone)]
 pub enum CanvasGeom {
@@ -43,6 +46,9 @@ pub enum CanvasGeom {
 pub struct CanvasLayer {
     pub header: LayerHeaderSpec,
     pub geom: Vec<CanvasGeom>,
+    /// Engrave scan pitch (mm) from UI fill `interval` / `;KB_TW_LAYER=… interval=`.
+    /// `None` → [`ENGRAVE_HATCH_PITCH_MM`] (AutoLaser 0.050 mm).
+    pub hatch_pitch_mm: Option<f64>,
 }
 
 /// `cd 01 <sub>`: Cut = `00`, Engrave = `02` (Tzoutput + Tzoutput-v2 Work tab).
@@ -164,6 +170,132 @@ pub fn sample_circle_um(cx: i64, cy: i64, r: i64, steps: u32) -> ((i64, i64), Ve
         pts.push((x.round() as i64, y.round() as i64));
     }
     (start, pts)
+}
+
+/// True when first/last points are within `tol_mm` (closed ring).
+pub fn polyline_closed_mm(pts: &[(f64, f64)], tol_mm: f64) -> bool {
+    if pts.len() < 3 {
+        return false;
+    }
+    let (ax, ay) = pts[0];
+    let (bx, by) = pts[pts.len() - 1];
+    (ax - bx).hypot(ay - by) <= tol_mm
+}
+
+/// Horizontal L→R scanline fill of a closed polygon (even-odd edge pairs).
+///
+/// Pitch matches AutoLaser Engrave accuracy (`ENGRAVE_HATCH_PITCH_MM` = 0.050 mm).
+/// Y samples start at `ymin + pitch/2` (same bias as KB `fillLines`).
+pub fn polygon_hatch_segs_mm(
+    pts: &[(f64, f64)],
+    pitch_mm: f64,
+) -> Vec<((f64, f64), (f64, f64))> {
+    let pitch = pitch_mm.max(1e-6);
+    if pts.len() < 3 {
+        return Vec::new();
+    }
+    let n = if polyline_closed_mm(pts, CIRCLE_FIT_CLOSE_MM) {
+        pts.len() - 1
+    } else {
+        pts.len()
+    };
+    if n < 3 {
+        return Vec::new();
+    }
+    let ring = &pts[..n];
+
+    let mut ymin = f64::INFINITY;
+    let mut ymax = f64::NEG_INFINITY;
+    for &(x, y) in ring {
+        let _ = x;
+        ymin = ymin.min(y);
+        ymax = ymax.max(y);
+    }
+    if !(ymax > ymin) {
+        return Vec::new();
+    }
+
+    let mut edges: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = ring[i];
+        let c = ring[(i + 1) % n];
+        if (a.1 - c.1).abs() < 1e-12 {
+            continue;
+        }
+        let (lo, hi) = if a.1 < c.1 { (a, c) } else { (c, a) };
+        edges.push((lo.1, hi.1, lo.0, (hi.0 - lo.0) / (hi.1 - lo.1)));
+    }
+    if edges.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut y = ymin + pitch * 0.5;
+    while y < ymax {
+        let mut xs: Vec<f64> = Vec::new();
+        for &(y0, y1, x0, dxdy) in &edges {
+            if y0 <= y && y1 > y {
+                xs.push(x0 + (y - y0) * dxdy);
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut i = 0;
+        while i + 1 < xs.len() {
+            let x0 = xs[i];
+            let x1 = xs[i + 1];
+            if x1 - x0 > 1e-4 {
+                out.push(((x0.min(x1), y), (x0.max(x1), y)));
+            }
+            i += 2;
+        }
+        y += pitch;
+    }
+    out
+}
+
+/// Engrave (`cd 02`) closed polylines → dense `80`/`a0` hatch when fill is missing/sparse.
+///
+/// Keeps outlines. Leaves intentional dense G-code hatch alone (AABB Engrave / UI fill).
+/// Replaces sample/sparse hatch (SVG `fill:none` → one seg) with full polygon fill at
+/// each layer’s [`CanvasLayer::hatch_pitch_mm`] (default [`ENGRAVE_HATCH_PITCH_MM`]).
+pub fn expand_engrave_closed_hatch(layers: &mut [CanvasLayer]) {
+    for layer in layers {
+        if layer.header.cd_sub != 2 {
+            continue;
+        }
+        let pitch = layer
+            .hatch_pitch_mm
+            .unwrap_or(ENGRAVE_HATCH_PITCH_MM)
+            .max(0.01);
+        let mut filled: Vec<((f64, f64), (f64, f64))> = Vec::new();
+        let mut expected = 0usize;
+        for g in &layer.geom {
+            if let CanvasGeom::Polyline { pts_mm, .. } = g {
+                if polyline_closed_mm(pts_mm, CIRCLE_FIT_CLOSE_MM) {
+                    let segs = polygon_hatch_segs_mm(pts_mm, pitch);
+                    expected = expected.max(segs.len());
+                    filled.extend(segs);
+                }
+            }
+        }
+        if filled.is_empty() {
+            continue;
+        }
+        let existing: usize = layer
+            .geom
+            .iter()
+            .map(|g| match g {
+                CanvasGeom::Hatch { segs_mm } => segs_mm.len(),
+                _ => 0,
+            })
+            .sum();
+        // Dense hatch already present (G-code fill / AABB Engrave) — keep it.
+        if existing >= 10 && existing * 2 >= expected {
+            continue;
+        }
+        layer.geom.retain(|g| !matches!(g, CanvasGeom::Hatch { .. }));
+        layer.geom.push(CanvasGeom::Hatch { segs_mm: filled });
+    }
 }
 
 /// Translate canvas millimetres (minus `origin_mm`) into [`PathOp`]s.
@@ -299,6 +431,8 @@ struct LayerAcc {
     /// Explicit Work-tab min/max when `;KB_TW_LAYER=… sMin=… sMax=…` is present.
     s_min: Option<f64>,
     s_max: Option<f64>,
+    /// Fill line interval (mm) from `;KB_TW_LAYER=… interval=`.
+    interval: Option<f64>,
     max_s: f64,
     max_f: f64,
 }
@@ -310,6 +444,7 @@ impl LayerAcc {
             poly: Vec::new(),
             s_min: None,
             s_max: None,
+            interval: None,
             max_s: 0.0,
             max_f: 0.0,
         }
@@ -391,12 +526,13 @@ impl LayerAcc {
         Some(CanvasLayer {
             header: path_layer_header_at(layer_id_0, rank, engrave, cut),
             geom: self.geom,
+            hatch_pitch_mm: self.interval.filter(|v| *v > 0.0),
         })
     }
 }
 
-/// `;KB_TW_LAYER=<id> …` plus optional `sMin=` / `sMax=` (percent 0..=100).
-fn parse_kb_tw_layer(line: &str) -> Option<(i32, Option<f64>, Option<f64>)> {
+/// `;KB_TW_LAYER=<id> …` plus optional `sMin=` / `sMax=` / `interval=` (mm).
+fn parse_kb_tw_layer(line: &str) -> Option<(i32, Option<f64>, Option<f64>, Option<f64>)> {
     let t = line.trim();
     let rest = if let Some(r) = t.strip_prefix(";KB_TW_LAYER=") {
         r
@@ -407,14 +543,17 @@ fn parse_kb_tw_layer(line: &str) -> Option<(i32, Option<f64>, Option<f64>)> {
     let id: i32 = parts.next()?.parse().ok()?;
     let mut s_min = None;
     let mut s_max = None;
+    let mut interval = None;
     for tok in parts {
         if let Some(v) = tok.strip_prefix("sMin=") {
             s_min = v.parse().ok();
         } else if let Some(v) = tok.strip_prefix("sMax=") {
             s_max = v.parse().ok();
+        } else if let Some(v) = tok.strip_prefix("interval=") {
+            interval = v.parse().ok();
         }
     }
-    Some((id, s_min, s_max))
+    Some((id, s_min, s_max, interval))
 }
 
 /// Split G-code into one [`CanvasLayer`] per `;KB_TW_LAYER=` (KizamuBeam UI layer).
@@ -441,12 +580,13 @@ pub fn canvas_layers_from_gcode(lines: &[String]) -> Result<Vec<CanvasLayer>, St
         if l.is_empty() {
             continue;
         }
-        if let Some((id, s_min, s_max)) = parse_kb_tw_layer(l) {
+        if let Some((id, s_min, s_max, interval)) = parse_kb_tw_layer(l) {
             acc.flush_poly();
             flush_layer(cur_id, acc, &mut layers);
             acc = LayerAcc::new();
             acc.s_min = s_min;
             acc.s_max = s_max;
+            acc.interval = interval;
             cur_id = id;
             continue;
         }
@@ -537,13 +677,17 @@ pub fn build_save_out_from_gcode(lines: &[String], default_name: &str) -> Result
 
 /// Emit an on-disk XOR `.out` from canvas layers. Extents from geometry bbox.
 /// Layer order matches Tzoutput-v2: **Cuts before Engrave** (stable). Start is **not** this function.
+///
+/// Engrave closed polylines get dense hatch (layer interval / 0.050 mm) when fill is sparse.
 pub fn build_job_out_from_canvas(filename: &str, layers: &[CanvasLayer]) -> Result<Vec<u8>, String> {
-    let mut ordered: Vec<&CanvasLayer> = layers.iter().collect();
+    let mut expanded = layers.to_vec();
+    expand_engrave_closed_hatch(&mut expanded);
+    let mut ordered: Vec<&CanvasLayer> = expanded.iter().collect();
     ordered.sort_by(|a, b| {
         u8::from(a.header.cd_sub != 0).cmp(&u8::from(b.header.cd_sub != 0))
     });
     let (min_x, min_y, max_x, max_y) =
-        canvas_bounds_mm(layers).ok_or_else(|| "no canvas geometry".to_string())?;
+        canvas_bounds_mm(&expanded).ok_or_else(|| "no canvas geometry".to_string())?;
     let width = (max_x - min_x).abs().max(1.0);
     let height = (max_y - min_y).abs().max(1.0);
     let origin = (min_x, min_y);
@@ -591,7 +735,8 @@ mod tests {
                     steps: 48,
                     flag20: true,
                 }],
-            },
+            hatch_pitch_mm: None,
+        },
             CanvasLayer {
                 header: path_layer_header(1),
                 geom: vec![
@@ -603,7 +748,8 @@ mod tests {
                         segs_mm: vec![((10.0, 36.0), (30.0, 36.0)), ((12.0, 38.0), (28.0, 38.0))],
                     },
                 ],
-            },
+            hatch_pitch_mm: None,
+        },
         ];
         let bytes = build_job_out_from_canvas("CANVAS", &layers).expect("emit");
         let (name, w, h) = inspect_out_file(&bytes).expect("inspect");
@@ -712,6 +858,7 @@ mod tests {
                 ],
                 flag20: false, // line style → 81/a2 like Tzoutput triangle
             }],
+            hatch_pitch_mm: None,
         }];
         let bytes = build_job_out_from_canvas("TRI", &layers).expect("emit");
         let f = topwisdom::decode(&bytes).expect("decode");
@@ -745,6 +892,7 @@ mod tests {
                 pts_mm: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)],
                 flag20: true,
             }],
+            hatch_pitch_mm: None,
         }];
         let bytes = build_job_out_from_canvas("LINE", &layers).expect("emit");
         let f = topwisdom::decode(&bytes).expect("decode");
@@ -1229,7 +1377,8 @@ mod tests {
                     steps: DEFAULT_CIRCLE_STEPS,
                     flag20: true,
                 }],
-            },
+            hatch_pitch_mm: None,
+        },
             CanvasLayer {
                 header: path_layer_header_at(3, 1, true, engrave_params_from_layer_smin_smax(0.0, 20.0, 18000.0)),
                 geom: vec![
@@ -1242,11 +1391,13 @@ mod tests {
                         ],
                         flag20: false,
                     },
+                    // Sparse sample — expand_engrave_closed_hatch replaces with dense fill.
                     CanvasGeom::Hatch {
                         segs_mm: vec![((10.0, 90.0), (60.0, 90.0))],
                     },
                 ],
-            },
+            hatch_pitch_mm: None,
+        },
         ];
         let bytes = build_job_out_from_canvas("TZ", &layers).expect("emit");
         let (_n, w, h) = inspect_out_file(&bytes).expect("inspect");
@@ -1272,10 +1423,59 @@ mod tests {
         assert!(layer_b
             .iter()
             .any(|o| matches!(o, PathOp::RelXy { flag20: false, .. })));
+        let n_a0 = layer_b
+            .iter()
+            .filter(|o| matches!(o, PathOp::PairA0 { .. }))
+            .count();
+        // Full triangle @ 0.050 mm → ~1124 a0 (TzOutput vendor ~870 on smaller hatch band).
+        assert!(
+            n_a0 >= 800,
+            "Engrave closed-shape hatch density too low: a0={n_a0}"
+        );
         // First-layer e0 11 locked to panel LCD zeros + AutoLaser c5 pad.
         let e0 = f.body.windows(2).position(|w| w == [0xE0, 0x11]).unwrap();
         assert_eq!(&f.body[e0 + 2..e0 + 10], &[0u8; 8]);
         assert_eq!(&f.header[0x1d..0x20], &[0xc5, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn engrave_closed_triangle_hatch_pitch_matches_autolaser_050() {
+        let tri = [
+            (36.306, 72.612),
+            (72.612, 128.791),
+            (0.0, 128.791),
+            (36.306, 72.612),
+        ];
+        let segs = polygon_hatch_segs_mm(&tri, ENGRAVE_HATCH_PITCH_MM);
+        assert!(segs.len() >= 800, "segs={}", segs.len());
+        assert!(segs.iter().all(|&(a, b)| (a.1 - b.1).abs() < 1e-9));
+        assert!(segs.iter().all(|&(a, b)| a.0 <= b.0));
+        let ys: Vec<i64> = segs
+            .iter()
+            .map(|&(a, _)| mm_to_units(a.1))
+            .collect();
+        assert!(ys.windows(2).all(|w| w[1] - w[0] == 50), "50 µm pitch");
+
+        let mut layers = [CanvasLayer {
+            header: path_layer_header_at(
+                3,
+                0,
+                true,
+                engrave_params_from_layer_smin_smax(0.0, 20.0, 18000.0),
+            ),
+            geom: vec![CanvasGeom::Polyline {
+                pts_mm: tri.to_vec(),
+                flag20: false,
+            }],
+            hatch_pitch_mm: None,
+        }];
+        expand_engrave_closed_hatch(&mut layers);
+        match &layers[0].geom[..] {
+            [CanvasGeom::Polyline { .. }, CanvasGeom::Hatch { segs_mm }] => {
+                assert_eq!(segs_mm.len(), segs.len());
+            }
+            other => panic!("expected outline+hatch, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1289,6 +1489,7 @@ mod tests {
                 steps: DEFAULT_CIRCLE_STEPS,
                 flag20: true,
             }],
+            hatch_pitch_mm: None,
         }];
         let bytes = build_job_out_from_canvas("KIZAMU", &layers).expect("emit");
         let f = topwisdom::decode(&bytes).expect("decode");

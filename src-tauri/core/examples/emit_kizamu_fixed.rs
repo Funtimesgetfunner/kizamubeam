@@ -13,7 +13,8 @@
             steps: DEFAULT_CIRCLE_STEPS,
             flag20: true,
         }],
-    };
+            hatch_pitch_mm: None,
+        };
     let tri = CanvasLayer {
         header: path_layer_header_at(3, 1, false, ScaffoldCutParams::default()),
         geom: vec![CanvasGeom::Polyline {
@@ -28,7 +29,8 @@
             ],
             flag20: true,
         }],
-    };
+            hatch_pitch_mm: None,
+        };
     let bytes = build_job_out_from_canvas("KIZAMU", &[circle, tri]).expect("emit");
     let out = std::env::args().nth(1).unwrap_or_else(|| "KIZAMU-fixed.out".into());
     std::fs::write(&out, &bytes).expect("write");

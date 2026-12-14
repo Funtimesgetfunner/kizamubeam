@@ -40,7 +40,8 @@ fn main() {
             steps: DEFAULT_CIRCLE_STEPS,
             flag20: true,
         }],
-    };
+            hatch_pitch_mm: None,
+        };
 
     let bytes = if with_triangle {
         let tri = CanvasLayer {
@@ -59,6 +60,7 @@ fn main() {
                 // Cut-flagged for LCD (bare 81 blanked on panel).
                 flag20: true,
             }],
+            hatch_pitch_mm: None,
         };
         build_job_out_from_canvas("KIZAMU", &[circle, tri]).expect("emit")
     } else {

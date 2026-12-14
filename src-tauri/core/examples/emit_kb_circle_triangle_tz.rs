@@ -29,6 +29,7 @@ fn main() {
                 steps: DEFAULT_CIRCLE_STEPS,
                 flag20: true,
             }],
+            hatch_pitch_mm: None,
         },
         CanvasLayer {
             header: path_layer_header_at(
@@ -37,21 +38,17 @@ fn main() {
                 true,
                 engrave_params_from_layer_smin_smax(0.0, 20.0, 18000.0),
             ),
-            geom: vec![
-                CanvasGeom::Polyline {
-                    pts_mm: vec![
-                        (36.306, 72.612),
-                        (72.612, 128.791),
-                        (0.0, 128.791),
-                        (36.306, 72.612),
-                    ],
-                    flag20: false,
-                },
-                // SVG is fill:none — KB hatch is sparse sample, not vendor ~870-seg fill.
-                CanvasGeom::Hatch {
-                    segs_mm: vec![((10.0, 90.0), (60.0, 90.0))],
-                },
-            ],
+            // Closed Engrave poly → dense 0.050 mm hatch via expand_engrave_closed_hatch.
+            geom: vec![CanvasGeom::Polyline {
+                pts_mm: vec![
+                    (36.306, 72.612),
+                    (72.612, 128.791),
+                    (0.0, 128.791),
+                    (36.306, 72.612),
+                ],
+                flag20: false,
+            }],
+            hatch_pitch_mm: None,
         },
     ];
 

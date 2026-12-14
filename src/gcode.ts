@@ -3389,7 +3389,12 @@ export function gcodeLines(
         const sMax = L ? Math.max(0, L.power) : undefined;
         const pw =
           sMin !== undefined && sMax !== undefined ? ` sMin=${sMin} sMax=${sMax}` : '';
-        lines.push(`;KB_TW_LAYER=${mv.layer[i]} sub=${subAt(i)}${pw}`);
+        // Fill interval → Engrave closed-shape hatch pitch when Rust expands sparse fill.
+        const iv =
+          L && L.mode === 'fill' && Number.isFinite(L.interval) && L.interval > 0
+            ? ` interval=${L.interval}`
+            : '';
+        lines.push(`;KB_TW_LAYER=${mv.layer[i]} sub=${subAt(i)}${pw}${iv}`);
         times.push(i ? est.t[i - 1] : 0);
         origins.push('meta');
       }
