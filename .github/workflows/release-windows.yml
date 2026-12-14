@@ -1,0 +1,173 @@
+# Unsigned Windows NSIS installer for the TopWisdom / TL-410 fork line.
+#
+# How to trigger:
+#   Actions → Release Windows (unsigned) → Run workflow
+#     - Branch: topwisdom-tl410 (has the TopWisdom driver)
+#     - version: leave empty to use package.json / tauri.conf, or e.g. 0.1.0-beta.1
+#     - create_release: true attaches the .exe to a GitHub pre-release when the version has a hyphen
+#   Or push a tag: git tag v0.1.0-beta.1 && git push origin v0.1.0-beta.1
+#
+# No code-signing secrets. TAURI_SIGNING_PRIVATE_KEY is intentionally unset (no updater sig / no Authenticode).
+# Full multi-platform signed Release remains in release.yml (not used here).
+name: Release Windows (unsigned)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer without leading v (e.g. 0.1.0-beta.1). Empty = use repo version.'
+        required: false
+        default: ''
+      create_release:
+        description: 'Create/update a GitHub Release and attach the NSIS installer'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-nsis:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Apply version override
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const v = process.env.VERSION.replace(/^v/, '');
+            for (const f of ['package.json', 'src-tauri/tauri.conf.json']) {
+              const c = JSON.parse(fs.readFileSync(f, 'utf8'));
+              c.version = v;
+              fs.writeFileSync(f, JSON.stringify(c, null, 2) + '\n');
+            }
+            for (const f of ['src-tauri/Cargo.toml', 'src-tauri/core/Cargo.toml']) {
+              let t = fs.readFileSync(f, 'utf8');
+              t = t.replace(/^version = \"[^\"]+\"/m, 'version = \"' + v + '\"');
+              fs.writeFileSync(f, t);
+            }
+            console.log('Building version', v);
+          "
+
+      - name: Resolve version / tag / prerelease
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+          else
+            VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+            TAG="v${VERSION}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Resolved tag=$TAG version=$VERSION"
+
+      - name: Ensure unsigned / no updater artifacts
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            const f = 'src-tauri/tauri.conf.json';
+            const c = JSON.parse(fs.readFileSync(f, 'utf8'));
+            c.bundle = c.bundle || {};
+            c.bundle.createUpdaterArtifacts = false;
+            fs.writeFileSync(f, JSON.stringify(c, null, 2) + '\n');
+          "
+          # Do not export TAURI_SIGNING_PRIVATE_KEY — unsigned installer only.
+
+      - name: Build Windows NSIS (unsigned)
+        # No TAURI_SIGNING_* / Apple / Authenticode env vars on purpose.
+        # Pass --bundles to the Tauri CLI (not cargo): do not insert an extra "--".
+        run: npm run tauri -- build --bundles nsis
+
+      - name: Locate installer
+        id: artifact
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No NSIS setup.exe under src-tauri/target/release/bundle/nsis/"
+            ls -la src-tauri/target/release/bundle/nsis/ || true
+            exit 1
+          fi
+          echo "path=${files[0]}" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "${files[0]}")" >> "$GITHUB_OUTPUT"
+          ls -la "${files[0]}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KizamuBeam-${{ steps.meta.outputs.tag }}-windows-nsis-unsigned
+          path: ${{ steps.artifact.outputs.path }}
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          SETUP: ${{ steps.artifact.outputs.path }}
+          SETUP_NAME: ${{ steps.artifact.outputs.name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes="$(printf '%s\n\n%s\n\n%s\n' \
+            "Unsigned Windows NSIS installer for the TopWisdom / TL-410 fork (\`${GITHUB_SHA::7}\` on \`${GITHUB_REF_NAME}\`)." \
+            "**Not code-signed.** Windows SmartScreen may warn; tube-off shop testing only unless you accept the risk." \
+            "Artifact: \`${SETUP_NAME}\`")"
+          args=(--repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "$notes" --target "$GITHUB_SHA")
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG exists — uploading asset."
+            if [[ "$PRERELEASE" == "true" ]]; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --title "$TAG"
+            fi
+          else
+            # GITHUB_TOKEN-created releases do not re-trigger release.yml
+            gh release create "$TAG" "${args[@]}"
+          fi
+          gh release upload "$TAG" "$SETUP" --repo "$GITHUB_REPOSITORY" --clobber
+          echo "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
