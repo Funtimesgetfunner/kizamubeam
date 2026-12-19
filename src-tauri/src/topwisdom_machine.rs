@@ -1,7 +1,7 @@
 //! TopWisdom TL-410C as a KizamuBeam machine backend (serial Session + GRBL-like status).
 //!
-//! Laser-off controls (this branch): connect, status, jog, move, frame, stop, Save/upload.
-//! **Start is disabled.** No tube fire and no host Start-tail.
+//! Laser-on test branch: connect, status, jog, move, frame, stop, Save/upload.
+//! PC Start is **store-only**. Host Start-tail stays gated. Virtual/shop tube stays off.
 //!
 //! Shared Move/Frame path (Save/upload emit path layers):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
@@ -13,7 +13,7 @@
 //!   Default: serial **store only**; panel Start fires (`TOPWISDOM_HOST_START_TAIL` off).
 //!
 //! Live proof (msi COM3): relative D2 jog; abs `0x2C`/`0x85`; path `.out` transfer; panel
-//! Range/LCD. Tube stays off on this laser-off branch.
+//! Range/LCD. No host Start-tail and no tube fire on this gated laser-on branch.
 
 use crate::stream::{Cmd, Events};
 use kizamubeam_core::ruida::{
@@ -30,12 +30,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
-/// Live Start allowed. Laser-off PRs keep this **false**. When true: `run_job` builds
+/// Live Start allowed as **store-only** on this laser-on test branch. `run_job` builds
 /// path/AABB `.out` (Save/LCD encoder) and serial-stores it — never the centred extents
-/// scaffold. UI blocker must also be clear.
-const TOPWISDOM_START_ENABLED: bool = false;
-/// Host Start-tail (`E1 04 D1 00`) after store. Keep **false** on laser-off work: no tube
-/// fire and no host-initiated cut.
+/// scaffold. Host fire stays gated (`TOPWISDOM_HOST_START_TAIL`).
+const TOPWISDOM_START_ENABLED: bool = true;
+/// Host Start-tail (`E1 04 D1 00`) after store. Keep **false**: no tube fire and no
+/// host-initiated cut.
 const TOPWISDOM_HOST_START_TAIL: bool = false;
 /// Per-command relative D2 jog clamp (50 mm).
 const MAX_JOG_UM: i64 = 50_000;
@@ -591,7 +591,7 @@ impl<E: Events> TopWisdomStreamer<E> {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
         // `;KB_TW_UPLOAD=1` → store only (Ruida “In Steuerung speichern” parity).
-        // Plain Start is gated (`TOPWISDOM_START_ENABLED = false`): laser-off only.
+        // Plain Start stores the LCD path `.out`. Host Start-tail stays gated off.
         // Host Start-tail stays off (`TOPWISDOM_HOST_START_TAIL`).
         let upload_only = lines.iter().any(|l| l.trim() == ";KB_TW_UPLOAD=1");
         if !upload_only && !TOPWISDOM_START_ENABLED {
@@ -951,10 +951,10 @@ mod densify_tests {
 }
 
 #[cfg(test)]
-mod laser_off_gates {
+mod laser_on_gates {
     #[test]
-    fn start_and_host_tail_stay_off() {
-        assert!(!super::TOPWISDOM_START_ENABLED);
+    fn start_store_only_and_host_tail_gated() {
+        assert!(super::TOPWISDOM_START_ENABLED);
         assert!(!super::TOPWISDOM_HOST_START_TAIL);
     }
 
