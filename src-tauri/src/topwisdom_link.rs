@@ -5,6 +5,7 @@
 //! transport helper.
 
 use kizamubeam_core::topwisdom_session::{Session, TopWisdomTransport};
+use kizamubeam_core::topwisdom_virtual::{VirtualTl410, VIRTUAL_TL410C_PORT};
 use kizamubeam_core::topwisdom_wire::{Cmd9D5, STEP_AXIS_UNSAFE, XOR_KEY_DEFAULT};
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -17,7 +18,7 @@ const BAUD: u32 = 19200;
 const MAX_STEP_UM: i64 = 5000;
 
 pub struct TopWisdomState {
-    session: Mutex<Option<Session<SerialIo>>>,
+    session: Mutex<Option<Session<LinkIo>>>,
 }
 
 impl Default for TopWisdomState {
@@ -30,6 +31,27 @@ impl Default for TopWisdomState {
 
 struct SerialIo {
     port: Box<dyn serialport::SerialPort>,
+}
+
+enum LinkIo {
+    Serial(SerialIo),
+    Virtual(VirtualTl410),
+}
+
+impl TopWisdomTransport for LinkIo {
+    fn write_all(&mut self, data: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Serial(s) => s.write_all(data),
+            Self::Virtual(v) => v.write_all(data),
+        }
+    }
+
+    fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, String> {
+        match self {
+            Self::Serial(s) => s.read_timeout(buf, timeout),
+            Self::Virtual(v) => v.read_timeout(buf, timeout),
+        }
+    }
 }
 
 impl TopWisdomTransport for SerialIo {
@@ -98,12 +120,15 @@ pub async fn topwisdom_connect(
         }
     }
 
-    let port = crate::serial_transport::open(name, BAUD, Some(true))?;
-    // AutoLaser also asserts RTS.
-    let mut port = port;
-    let _ = port.write_request_to_send(true);
-
-    let io = SerialIo { port };
+    let io = if name == VIRTUAL_TL410C_PORT {
+        LinkIo::Virtual(VirtualTl410::new())
+    } else {
+        let port = crate::serial_transport::open(name, BAUD, Some(true))?;
+        // AutoLaser also asserts RTS.
+        let mut port = port;
+        let _ = port.write_request_to_send(true);
+        LinkIo::Serial(SerialIo { port })
+    };
     let mut sess = Session::new(io)
         .with_xor_key(XOR_KEY_DEFAULT)
         .with_timeouts(Duration::from_millis(40), Duration::from_millis(800));

@@ -7,4 +7,5 @@ pub mod topwisdom;
 pub mod topwisdom_body;
 pub mod topwisdom_geom;
 pub mod topwisdom_session;
+pub mod topwisdom_virtual;
 pub mod topwisdom_wire;

@@ -21,6 +21,7 @@ use kizamubeam_core::ruida::{
 };
 use kizamubeam_core::topwisdom_body::build_out_from_gcode_lines;
 use kizamubeam_core::topwisdom_session::{Session, TopWisdomTransport};
+use kizamubeam_core::topwisdom_virtual::VirtualTl410;
 use kizamubeam_core::topwisdom_wire::{vendor_mm_to_um, SERIAL_CANCEL_CHUNK, XOR_KEY_DEFAULT};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +45,7 @@ const DEFAULT_BED_Y_UM: i64 = 500_000;
 /// Axis Control absolute speed percent (`0x2C` / FUN_18000ab30) — matches Home smoke.
 const ABS_MOVE_SPEED_PCT: i32 = 100;
 /// Contour/Frame densify chord (mm). Hull corners alone look stair-stepped on curves.
-const FRAME_MAX_CHORD_MM: f64 = 0.8;
+const FRAME_MAX_CHORD_MM: f64 = 2.0;
 /// Travel pace at 100% Axis Control for Contour stream (matches `feed_to_speed_pct`).
 const FRAME_SPEED_MM_PER_MIN_AT_100: f64 = 3000.0;
 
@@ -76,8 +77,30 @@ impl TopWisdomTransport for SerialIo {
     }
 }
 
+/// Real COM or the in-process virtual TL-410C (same Session path as shop hardware).
+enum TwIo {
+    Serial(SerialIo),
+    Virtual(VirtualTl410),
+}
+
+impl TopWisdomTransport for TwIo {
+    fn write_all(&mut self, data: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Serial(s) => s.write_all(data),
+            Self::Virtual(v) => v.write_all(data),
+        }
+    }
+
+    fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, String> {
+        match self {
+            Self::Serial(s) => s.read_timeout(buf, timeout),
+            Self::Virtual(v) => v.read_timeout(buf, timeout),
+        }
+    }
+}
+
 pub struct TopWisdomStreamer<E: Events> {
-    sess: Session<SerialIo>,
+    sess: Session<TwIo>,
     events: E,
     busy: Arc<AtomicBool>,
     /// KizamuBeam bed mm (front-left origin); converted from/to wire via `origin`.
@@ -108,7 +131,47 @@ impl<E: Events> TopWisdomStreamer<E> {
     ) -> Result<Self, String> {
         let mut port = port;
         let _ = port.write_request_to_send(true);
-        let mut sess = Session::new(SerialIo { port })
+        Self::connect_io(
+            TwIo::Serial(SerialIo { port }),
+            events,
+            busy,
+            upload_name,
+            origin,
+            bed_w_mm,
+            bed_h_mm,
+        )
+    }
+
+    /// Connect the existing TopWisdom driver to the in-process virtual TL-410C.
+    pub fn connect_virtual(
+        events: E,
+        busy: Arc<AtomicBool>,
+        upload_name: Option<String>,
+        origin: Option<String>,
+        bed_w_mm: Option<f64>,
+        bed_h_mm: Option<f64>,
+    ) -> Result<Self, String> {
+        Self::connect_io(
+            TwIo::Virtual(VirtualTl410::new()),
+            events,
+            busy,
+            upload_name,
+            origin,
+            bed_w_mm,
+            bed_h_mm,
+        )
+    }
+
+    fn connect_io(
+        io: TwIo,
+        events: E,
+        busy: Arc<AtomicBool>,
+        upload_name: Option<String>,
+        origin: Option<String>,
+        bed_w_mm: Option<f64>,
+        bed_h_mm: Option<f64>,
+    ) -> Result<Self, String> {
+        let mut sess = Session::new(io)
             .with_xor_key(XOR_KEY_DEFAULT)
             .with_timeouts(Duration::from_millis(40), Duration::from_millis(900));
         let info = sess.connect()?;
@@ -881,8 +944,8 @@ mod densify_tests {
 
     #[test]
     fn densify_keeps_short_path() {
-        let pts = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5)];
-        let d = densify_path_mm(&pts, 0.8);
+        let pts = [(0.0, 0.0), (1.5, 0.0), (1.5, 1.5)];
+        let d = densify_path_mm(&pts, super::FRAME_MAX_CHORD_MM);
         assert_eq!(d.len(), 3);
     }
 }
@@ -896,8 +959,8 @@ mod laser_off_gates {
     }
 
     #[test]
-    fn save_circles_stay_192_and_frame_chord_stays_08() {
+    fn save_circles_stay_192_and_frame_chord_stays_2mm() {
         assert_eq!(kizamubeam_core::topwisdom_geom::DEFAULT_CIRCLE_STEPS, 192);
-        assert_eq!(super::FRAME_MAX_CHORD_MM, 0.8);
+        assert_eq!(super::FRAME_MAX_CHORD_MM, 2.0);
     }
 }

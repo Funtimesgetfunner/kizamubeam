@@ -93,6 +93,10 @@ pub async fn machine_ports() -> Vec<PortInfo> {
             description: "KizamuBeam Virtual Machine".into(),
         });
     }
+    out.push(PortInfo {
+        name: kizamubeam_core::topwisdom_virtual::VIRTUAL_TL410C_PORT.into(),
+        description: "KizamuBeam Virtual Machine (TL-410C)".into(),
+    });
     out
 }
 
@@ -138,18 +142,29 @@ pub async fn machine_connect(
         if port.trim().is_empty() {
             return Err("Keine Schnittstelle gewählt".into());
         }
-        // TL-410C live path is 19200 8N1; ignore UI baud mistakes.
-        let p = crate::serial_transport::open(port.trim(), 19200, dtr.or(Some(true)))
-            .map_err(|e| format!("{}: {e}", port.trim()))?;
-        let streamer = crate::topwisdom_machine::TopWisdomStreamer::connect(
-            p,
-            events,
-            busy,
-            upload_name,
-            ruida_origin,
-            bed_w,
-            bed_h,
-        )?;
+        let streamer = if port.trim() == kizamubeam_core::topwisdom_virtual::VIRTUAL_TL410C_PORT {
+            crate::topwisdom_machine::TopWisdomStreamer::connect_virtual(
+                events,
+                busy,
+                upload_name,
+                ruida_origin,
+                bed_w,
+                bed_h,
+            )?
+        } else {
+            // TL-410C live path is 19200 8N1; ignore UI baud mistakes.
+            let p = crate::serial_transport::open(port.trim(), 19200, dtr.or(Some(true)))
+                .map_err(|e| format!("{}: {e}", port.trim()))?;
+            crate::topwisdom_machine::TopWisdomStreamer::connect(
+                p,
+                events,
+                busy,
+                upload_name,
+                ruida_origin,
+                bed_w,
+                bed_h,
+            )?
+        };
         std::thread::spawn(move || streamer.run(rx));
         *state.tx.lock().unwrap() = Some(tx);
         return Ok(());

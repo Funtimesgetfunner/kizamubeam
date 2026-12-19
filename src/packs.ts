@@ -167,6 +167,8 @@ export function sanitizeDevice(raw: unknown, where: string): PresetEntry {
   const junction = numIn(r.junction, 0.001, 1);
   if (junction !== undefined) p.junction = junction;
   if (r.conn === 'serial' || r.conn === 'tcp' || r.conn === 'ws') p.conn = r.conn;
+  // Serial virtual TL-410C port only (same loopback rule as VM hosts).
+  if (typeof r.port === 'string' && r.port.trim() === 'kizamubeam-tl410c-virtual') p.port = r.port.trim();
   const tcpPort = numIn(r.tcpPort, 1, 65535);
   if (tcpPort !== undefined) p.tcpPort = Math.round(tcpPort);
   const wsPort = numIn(r.wsPort, 1, 65535);
