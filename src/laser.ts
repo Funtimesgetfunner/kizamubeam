@@ -1080,7 +1080,7 @@ function laserTab(ed: Editor): HTMLElement {
         hidden: true,
         'data-tw-start-tail': '1',
         title: t('Test: nach dem Speichern den Host-Start-tail (E1 04 D1 00) senden. Standard aus.'),
-      }, c, t('Host-Start-tail senden'));
+      }, c, t('Testing check'));
     })(),
     ruidaMemB,
     frameViewRow,

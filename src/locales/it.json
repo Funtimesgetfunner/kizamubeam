@@ -6426,7 +6426,7 @@
   "Mindestgröße (mm²)": "Dimensione minima (mm²)",
   "Leeres Bett": "Piano vuoto",
   "Je Werkstück gruppieren": "Raggruppa per pezzo",
-  "Host-Start-tail senden": "Invia Start-tail host",
+  "Testing check": "Testing check",
   "Test: nach dem Speichern den Host-Start-tail (E1 04 D1 00) senden. Standard aus.": "Test: dopo il salvataggio, invia lo Start-tail host (E1 04 D1 00). Predefinito: spento.",
   "TopWisdom: PC-Start speichert das LCD-Pfad-.out (ohne Host-Start-tail). Schneiden: Panel-Start. Range / Reading File am Bedienfeld.": "TopWisdom: Start da PC salva il .out di percorso LCD (senza Start-tail host). Taglio: Start del pannello. Range / Reading File sul pannello.",
   "Pfad-.out speichern (LCD-Encoder). Schneiden: Panel-Start.": "Salva .out di percorso (encoder LCD). Taglio: Start del pannello."
