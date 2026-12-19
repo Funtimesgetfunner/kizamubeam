@@ -12,8 +12,11 @@ use crate::topwisdom_body::{
     PathLayer, PathOp, ScaffoldCutParams,
 };
 
-/// Vendor circle used ~192 compact steps (r ≈ 36.3 mm).
-pub const DEFAULT_CIRCLE_STEPS: u32 = 192;
+/// KB Save/Start circle packing: 128 compact `0xa1` chords.
+///
+/// AutoLaser TzOutput vendor circles still use ~192 steps (r ≈ 36.3 mm).
+/// This constant is KB output only — vendor fixture tests keep asserting ≥180 `a1`.
+pub const DEFAULT_CIRCLE_STEPS: u32 = 128;
 
 /// AutoLaser Engrave accuracy / hatch pitch (TzOutput layer B, `base-rectnagle-engrave`).
 pub const ENGRAVE_HATCH_PITCH_MM: f64 = 0.05;
@@ -473,7 +476,7 @@ impl LayerAcc {
         }
         if self.poly.len() >= 2 {
             let pts = std::mem::take(&mut self.poly);
-            // Closed chord ring → Circle (vendor 192×a1), else line-style 81/a2 polyline.
+            // Closed chord ring → Circle (KB 128×a1), else line-style 81/a2 polyline.
             if let Some((cx, cy, r)) = fit_circle_mm(&pts) {
                 self.geom.push(CanvasGeom::Circle {
                     cx_mm: cx,
@@ -1327,7 +1330,8 @@ mod tests {
 
     #[test]
     fn gcode_chord_ring_becomes_circle_a1_not_polyline_81() {
-        // 64-gon ≈ circle → CanvasGeom::Circle → 192×a1 like Tzoutput layer A.
+        // 64-gon ≈ circle → CanvasGeom::Circle → 128×a1 (vendor Tzoutput layer A is ~192).
+        assert_eq!(DEFAULT_CIRCLE_STEPS, 128);
         let mut lines = vec![
             ";KB_OUT=CIR".into(),
             ";KB_TW_LAYER=0 sub=-1 sMin=20 sMax=30".into(),
