@@ -1,24 +1,26 @@
 # TopWisdom Start ungating checklist
 
 **Keep gated until every item below is checked.** No live Start / tube work is
-implied by coding progress. Authoritative gates today:
+implied by coding progress.
+
+**Re-gated 2026-12-19 America/Tijuana** for laser-off work. Author **Funtimesgetfunner**.
 
 | Gate | Location | Armed when |
 |---|---|---|
-| UI | `topWisdomStartBlocker()` in `src/laser.ts` | returns `null` (cleared) |
-| Rust | `TOPWISDOM_START_ENABLED = true` in `topwisdom_machine.rs` | Start jobs allowed |
-
-**Ungated 2026-12-13 America/Tijuana** — Cyrus OK for quick fire test (3 mm acrylic).
+| UI | `topWisdomStartBlocker()` in `src/laser.ts` | returns the disabled-Start locale string |
+| Rust | `TOPWISDOM_START_ENABLED = false` in `topwisdom_machine.rs` | Start jobs rejected |
 
 | Mode | Behavior |
 |---|---|
-| PC Start | **LCD path encoder** (`build_save_out_from_gcode`) → serial **store** — never `build_centred_job_out` |
-| Host Start-tail | **`TOPWISDOM_HOST_START_TAIL = false`** — prefer **panel Start** to fire |
-| Panel Start | IRL fire after PC store / Reading File |
+| PC Start | **disabled** — Frame / save `.out` / „In Steuerung speichern“ remain |
+| Host Start-tail | **`TOPWISDOM_HOST_START_TAIL = false`** — no `E1 04 D1 00` |
+| Save circles | **192** `a1` chords (`DEFAULT_CIRCLE_STEPS`) |
+| Contour/Frame | densify `FRAME_MAX_CHORD_MM = 2.0` |
+| Virtual device | preset `kizamubeam.virtual-tl410c` / port `kizamubeam-tl410c-virtual` |
 
-Encoder chain: `start_or_save_out_bytes` → `build_out_from_gcode_lines` → `build_save_out_from_gcode` → `build_job_out_from_canvas` (a1/81/a2 + LCD `e0 11` zeros).
+Encoder chain for Save/upload: `start_or_save_out_bytes` → `build_out_from_gcode_lines` → `build_save_out_from_gcode` → `build_job_out_from_canvas` (a1/81/a2 + LCD `e0 11` zeros).
 
-## Checklist at flip
+## Checklist before any later ungate
 
 ### Encoding (software, no IRL)
 
@@ -31,23 +33,22 @@ Encoder chain: `start_or_save_out_bytes` → `build_out_from_gcode_lines` → `b
 - [x] Circle+triangle Save vs Tzoutput reviewed (`kb-circle-triangle-save.out` dump): extents + 192×a1 + 81/a2 + c5 **PASS**; hatch `a0` density still **GAP** (SVG fill:none)
 - [ ] Hatch fill density parity vs vendor Engrave (optional; outline-only OK for first fire)
 - [ ] CI green on the branch that flips the gates
-- [x] Explicit Cyrus OK to ungate — **3 mm acrylic fire test**
+- [ ] Explicit Funtimesgetfunner OK to ungate again
 
-### Panel / shop (IRL — Cyrus)
+### Panel / shop (IRL)
 
-- [x] Tube policy: Cyrus initiating live Start for acrylic test
+- [ ] Tube policy: live Start only when Funtimesgetfunner initiates it
 - [x] Upload-only path `.out` LCD preview previously OK (circle+triangle)
 - [x] Range Laser On = No = extents only (expected)
 - [x] Contour/LCD used as path proof (LB Contour also choppy — vendor floor)
-- [x] Start-tail `E1 04 D1 00` fire-adjacent — intentional for this test
+- [ ] Start-tail `E1 04 D1 00` stays unsent unless host fire is requested
 
-### Flip procedure (done)
+### Flip procedure (later)
 
-1. Cyrus requested Start for acrylic fire test.
+1. Funtimesgetfunner requests Start again.
 2. `TOPWISDOM_START_ENABLED = true`.
 3. `topWisdomStartBlocker()` → `null`.
 4. Author **Funtimesgetfunner**; commit notes “Start ungated”.
-
 
 ## Related
 

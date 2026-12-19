@@ -415,12 +415,11 @@ function canRun(): boolean {
 }
 
 /**
- * TopWisdom Start ungated with rust `TOPWISDOM_START_ENABLED`. PC Start builds the same
- * LCD path `.out` as Save (not the bbox scaffold) and stores it; fire via panel Start
- * unless rust `TOPWISDOM_HOST_START_TAIL` is on.
+ * TopWisdom Start gated with rust `TOPWISDOM_START_ENABLED` (laser-off).
+ * Frame / save `.out` / save to controller stay available. No host Start-tail.
  */
 export function topWisdomStartBlocker(): string | null {
-  return null;
+  return t('TopWisdom-Start deaktiviert (kein Fire). Rahmen / .out speichern / In Steuerung speichern bleiben.');
 }
 
 export async function startJob(ed: Editor, src?: JobSource) {
@@ -1075,7 +1074,7 @@ function laserTab(ed: Editor): HTMLElement {
       })(),
       h('button', { class: 'btn small', 'data-tw-hide': '1', title: t('Drehachse (Rotary) einrichten'), onclick: () => openRotaryDialog() }, t('Drehachse …')),
     ),
-    h('div', { class: 'note', hidden: true, 'data-tw-start-note': '1' }, t('TopWisdom: PC-Start speichert das LCD-Pfad-.out (ohne Host-Start-tail). Schneiden: Panel-Start. Range / Reading File am Bedienfeld.')),
+    h('div', { class: 'note', hidden: true, 'data-tw-start-note': '1' }, t('TopWisdom: Start ist deaktiviert. .out speichern / „In Steuerung speichern“ enthalten Design-Pfade (Speed/Power je Layer). Range am Bedienfeld; Position nach Home (0x2C).')),
     jobOrderBox(ed, check),
     h('div', { class: 'conn-row' },
       h('button', { class: 'btn', title: t('Umsortier-Schalter des Geräte-Presets einstellen (Innen zuerst, Leerwege, Gruppen, Ecken)'), onclick: () => openOptimizeDialog() }, t('Optimierung …')),
@@ -1148,9 +1147,12 @@ function laserTab(ed: Editor): HTMLElement {
     portSel.disabled = on || machine.connecting || !isTauri();
     refreshBtn.disabled = portSel.disabled;
     for (const b of [startB, frameB, contourB, homeB, originB]) b.disabled = !on || busy;
-    startB.title = device.fw === 'topwisdom'
-      ? t('Pfad-.out speichern (LCD-Encoder). Schneiden: Panel-Start.')
-      : t('Job starten');
+    if (device.fw === 'topwisdom') {
+      startB.disabled = true;
+      startB.title = t('TopWisdom-Start deaktiviert (kein Fire). Rahmen / .out speichern / In Steuerung speichern bleiben.');
+    } else {
+      startB.title = t('Job starten');
+    }
     homeB.title = device.fw === 'topwisdom'
       ? t('Werkursprung anfahren (0x2C → 0,0), nicht Maschinen-Endschalter')
       : t('Referenzfahrt');

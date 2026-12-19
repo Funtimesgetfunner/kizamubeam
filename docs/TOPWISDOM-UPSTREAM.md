@@ -13,7 +13,8 @@ https://github.com/Funtimesgetfunner/tl410-protocol/blob/main/docs/UPSTREAM-PR.m
 ## Maintainer facts
 
 - **GPL:** app remains GPL-3.0-or-later; protocol docs are also GPL-3.0-or-later.
-- **Start:** disabled for `fw === 'topwisdom'` until `.out` encodes real design paths (rect/square AutoLaser files are extents-only).
+- **Start:** disabled for `fw === 'topwisdom'` on the laser-off PRs (connect/jog/frame/Save/upload stay). Path `.out` encoding exists; Start stays gated until a later ungate.
+- **Virtual TL-410C:** preset `kizamubeam.virtual-tl410c` uses the same TopWisdom serial driver against in-process port `kizamubeam-tl410c-virtual`, listed like the existing KizamuBeam Virtual Machine ports.
 - **No vendor decompile** in the public protocol tree.
 
 ## Draft PR summary (paste into GitHub)
@@ -21,7 +22,7 @@ https://github.com/Funtimesgetfunner/tl410-protocol/blob/main/docs/UPSTREAM-PR.m
 ```markdown
 ## Summary
 
-Adds optional firmware `topwisdom` for TopWisdom / TZ DSP controllers (reference: TL-410C @ 19200 8N1, XOR 0x63). Laser-off Move/Frame/Home/Stop/upload proven on shop hardware. **Start stays disabled** because `.out` jobs still reskin an AutoLaser bounding-box scaffold (safe for Range/upload; unsafe as a cut of arbitrary art).
+Adds optional firmware `topwisdom` for TopWisdom / TZ DSP controllers (reference: TL-410C @ 19200 8N1, XOR 0x63). Laser-off Move/Frame/Home/Stop/upload proven on shop hardware. **Start stays disabled** on the laser-off PRs (path `.out` Save/upload remain; no host Start-tail; no tube).
 
 Protocol notes (GPL-3.0-or-later, no published vendor decompile): https://github.com/Funtimesgetfunner/tl410-protocol
 
