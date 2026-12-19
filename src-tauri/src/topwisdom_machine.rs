@@ -1,6 +1,9 @@
 //! TopWisdom TL-410C as a KizamuBeam machine backend (serial Session + GRBL-like status).
 //!
-//! Shared Move/Frame path (Save/upload/Start emit path layers):
+//! Laser-off controls (this branch): connect, status, jog, move, frame, stop, Save/upload.
+//! **Start is disabled.** No tube fire and no host Start-tail.
+//!
+//! Shared Move/Frame path (Save/upload emit path layers):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
 //! - absolute `G0` / `$J=G90` / Frame·Contour → OnlineOperate **`0x2C` / `0x85`**
 //!   (Contour densifies chords + mid-stream fire without per-chord settle; endpoints settle)
@@ -10,7 +13,7 @@
 //!   Default: serial **store only**; panel Start fires (`TOPWISDOM_HOST_START_TAIL` off).
 //!
 //! Live proof (msi COM3): relative D2 jog; abs `0x2C`/`0x85`; path `.out` transfer; panel
-//! Range/LCD. Acrylic fire test (ungated 2026-12-13): PC store → panel Start.
+//! Range/LCD. Tube stays off on this laser-off branch.
 
 use crate::stream::{Cmd, Events};
 use kizamubeam_core::ruida::{
@@ -26,11 +29,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
-/// Live Start allowed. When true: `run_job` builds path/AABB `.out` (Save/LCD encoder)
-/// and serial-stores it — never the centred extents scaffold. UI blocker must also be clear.
-const TOPWISDOM_START_ENABLED: bool = true;
-/// Host Start-tail (`E1 04 D1 00`) after store. Prefer **false**: PC Start = build+store;
-/// fire from **panel Start**. Set true only if Cyrus wants host-initiated fire.
+/// Live Start allowed. Laser-off PRs keep this **false**. When true: `run_job` builds
+/// path/AABB `.out` (Save/LCD encoder) and serial-stores it — never the centred extents
+/// scaffold. UI blocker must also be clear.
+const TOPWISDOM_START_ENABLED: bool = false;
+/// Host Start-tail (`E1 04 D1 00`) after store. Keep **false** on laser-off work: no tube
+/// fire and no host-initiated cut.
 const TOPWISDOM_HOST_START_TAIL: bool = false;
 /// Per-command relative D2 jog clamp (50 mm).
 const MAX_JOG_UM: i64 = 50_000;
@@ -524,8 +528,8 @@ impl<E: Events> TopWisdomStreamer<E> {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
         // `;KB_TW_UPLOAD=1` → store only (Ruida “In Steuerung speichern” parity).
-        // Plain Start (ungated): same LCD path encoder as Save; store by default.
-        // Host Start-tail only when `TOPWISDOM_HOST_START_TAIL` (prefer panel Start to fire).
+        // Plain Start is gated (`TOPWISDOM_START_ENABLED = false`): laser-off only.
+        // Host Start-tail stays off (`TOPWISDOM_HOST_START_TAIL`).
         let upload_only = lines.iter().any(|l| l.trim() == ";KB_TW_UPLOAD=1");
         if !upload_only && !TOPWISDOM_START_ENABLED {
             self.events.done(
@@ -880,5 +884,20 @@ mod densify_tests {
         let pts = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5)];
         let d = densify_path_mm(&pts, 0.8);
         assert_eq!(d.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod laser_off_gates {
+    #[test]
+    fn start_and_host_tail_stay_off() {
+        assert!(!super::TOPWISDOM_START_ENABLED);
+        assert!(!super::TOPWISDOM_HOST_START_TAIL);
+    }
+
+    #[test]
+    fn save_circles_stay_192_and_frame_chord_stays_08() {
+        assert_eq!(kizamubeam_core::topwisdom_geom::DEFAULT_CIRCLE_STEPS, 192);
+        assert_eq!(super::FRAME_MAX_CHORD_MM, 0.8);
     }
 }
