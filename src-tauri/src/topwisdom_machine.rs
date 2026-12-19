@@ -1,7 +1,9 @@
 //! TopWisdom TL-410C as a KizamuBeam machine backend (serial Session + GRBL-like status).
 //!
 //! Laser-on test branch: connect, status, jog, move, frame, stop, Save/upload.
-//! PC Start is **store-only**. Host Start-tail stays gated. Virtual/shop tube stays off.
+//! PC Start stores the LCD path `.out`. Host Start-tail stays **off by default**
+//! and is sent only when the testing checkbox sets `;KB_TW_START_TAIL=1`.
+//! Virtual/shop tube stays off.
 //!
 //! Shared Move/Frame path (Save/upload emit path layers):
 //! - relative `$J=G91` → D2 Axis Control steps (`0x24`)
@@ -10,10 +12,11 @@
 //! - Upload-only `.out` (`;KB_TW_UPLOAD=1`) → [`build_out_from_gcode_lines`] (path/AABB)
 //! - **Start** (when `TOPWISDOM_START_ENABLED`) uses the **same LCD path builder as Save**
 //!   — **never** [`kizamubeam_core::topwisdom_body::build_centred_job_out`] (extents scaffold).
-//!   Default: serial **store only**; panel Start fires (`TOPWISDOM_HOST_START_TAIL` off).
+//!   Default: serial **store only**; panel Start fires. Host Start-tail only when the
+//!   testing checkbox requests it (`;KB_TW_START_TAIL=1`).
 //!
 //! Live proof (msi COM3): relative D2 jog; abs `0x2C`/`0x85`; path `.out` transfer; panel
-//! Range/LCD. No host Start-tail and no tube fire on this gated laser-on branch.
+//! Range/LCD. Host Start-tail default off; virtual tube stays off.
 
 use crate::stream::{Cmd, Events};
 use kizamubeam_core::ruida::{
@@ -30,13 +33,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
-/// Live Start allowed as **store-only** on this laser-on test branch. `run_job` builds
-/// path/AABB `.out` (Save/LCD encoder) and serial-stores it — never the centred extents
-/// scaffold. Host fire stays gated (`TOPWISDOM_HOST_START_TAIL`).
+/// Live Start allowed on this laser-on test branch. `run_job` builds path/AABB `.out`
+/// (Save/LCD encoder) and serial-stores it — never the centred extents scaffold.
 const TOPWISDOM_START_ENABLED: bool = true;
-/// Host Start-tail (`E1 04 D1 00`) after store. Keep **false**: no tube fire and no
-/// host-initiated cut.
-const TOPWISDOM_HOST_START_TAIL: bool = false;
+/// Job marker from the testing checkbox under Start. Default Start omits it.
+const KB_TW_START_TAIL: &str = ";KB_TW_START_TAIL=1";
 /// Per-command relative D2 jog clamp (50 mm).
 const MAX_JOG_UM: i64 = 50_000;
 /// Default bed when connect params are missing (TL-410C).
@@ -591,8 +592,8 @@ impl<E: Events> TopWisdomStreamer<E> {
         self.cancel = false;
         self.cancel_flag.store(false, Ordering::SeqCst);
         // `;KB_TW_UPLOAD=1` → store only (Ruida “In Steuerung speichern” parity).
-        // Plain Start stores the LCD path `.out`. Host Start-tail stays gated off.
-        // Host Start-tail stays off (`TOPWISDOM_HOST_START_TAIL`).
+        // Plain Start stores the LCD path `.out`. Host Start-tail only when the
+        // testing checkbox requested it (`;KB_TW_START_TAIL=1`); default off.
         let upload_only = lines.iter().any(|l| l.trim() == ";KB_TW_UPLOAD=1");
         if !upload_only && !TOPWISDOM_START_ENABLED {
             self.events.done(
@@ -605,7 +606,7 @@ impl<E: Events> TopWisdomStreamer<E> {
             self.cancel_flag.store(false, Ordering::SeqCst);
             return;
         }
-        let host_start_tail = !upload_only && TOPWISDOM_HOST_START_TAIL;
+        let host_start_tail = want_host_start_tail(lines, upload_only);
         match start_or_save_out_bytes(lines, &self.upload_name) {
             Ok(out) => {
                 self.busy.store(true, Ordering::SeqCst);
@@ -924,6 +925,14 @@ fn start_or_save_out_bytes(lines: &[String], default_name: &str) -> Result<Vec<u
     build_out_from_gcode_lines(lines, default_name)
 }
 
+/// Host Start-tail after store. Upload stays store-only. Default Start omits the marker.
+fn want_host_start_tail(lines: &[String], upload_only: bool) -> bool {
+    if upload_only || !TOPWISDOM_START_ENABLED {
+        return false;
+    }
+    lines.iter().any(|l| l.trim() == KB_TW_START_TAIL)
+}
+
 #[cfg(test)]
 mod densify_tests {
     use super::densify_path_mm;
@@ -953,9 +962,18 @@ mod densify_tests {
 #[cfg(test)]
 mod laser_on_gates {
     #[test]
-    fn start_store_only_and_host_tail_gated() {
+    fn start_allowed_and_host_tail_default_off() {
         assert!(super::TOPWISDOM_START_ENABLED);
-        assert!(!super::TOPWISDOM_HOST_START_TAIL);
+        assert!(!super::want_host_start_tail(&[], false));
+        assert!(!super::want_host_start_tail(&["G0 X0".into()], false));
+    }
+
+    #[test]
+    fn checked_start_tail_marker_sends_after_store_only() {
+        let start = [";KB_TW_START_TAIL=1".into(), "G0 X0".into()];
+        assert!(super::want_host_start_tail(&start, false));
+        let upload = [";KB_TW_UPLOAD=1".into(), ";KB_TW_START_TAIL=1".into()];
+        assert!(!super::want_host_start_tail(&upload, true));
     }
 
     #[test]

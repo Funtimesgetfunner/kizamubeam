@@ -416,11 +416,26 @@ function canRun(): boolean {
 
 /**
  * TopWisdom Start ungated with rust `TOPWISDOM_START_ENABLED`. PC Start builds the same
- * LCD path `.out` as Save (not the bbox scaffold) and stores it; fire via panel Start
- * unless rust `TOPWISDOM_HOST_START_TAIL` is on.
+ * LCD path `.out` as Save (not the bbox scaffold) and stores it. Host Start-tail stays
+ * off unless the testing checkbox under Start is checked.
  */
 export function topWisdomStartBlocker(): string | null {
   return null;
+}
+
+/** Testing checkbox: host Start-tail after store. Session-only, default off, never persisted. */
+let twHostStartTail = false;
+export function topWisdomHostStartTail(): boolean {
+  return twHostStartTail;
+}
+function setTopWisdomHostStartTail(v: boolean) {
+  twHostStartTail = v;
+}
+/** Start jobs: attach `;KB_TW_START_TAIL=1` only when the testing checkbox is on. */
+export function withTopWisdomStartTail(g: PreparedGCode): PreparedGCode {
+  if (device.fw !== 'topwisdom' || !twHostStartTail || !g.lines?.length) return g;
+  if (g.lines.some((l) => l.trim() === ';KB_TW_START_TAIL=1')) return g;
+  return { ...g, lines: [';KB_TW_START_TAIL=1', ...g.lines] };
 }
 
 export async function startJob(ed: Editor, src?: JobSource) {
@@ -438,7 +453,7 @@ export async function startJob(ed: Editor, src?: JobSource) {
   const est = estimate(job.moves, device);
   const g = await prepareGCode(job, device, est, src?.name, src?.layer ?? ((i) => ed.layer(i)));
   notify(t('Job gestartet, geschätzt {total}.', { total: formatDuration(est.total) }));
-  if ((await runGCode(g)) && !src) ed.afterJob();
+  if ((await runGCode(withTopWisdomStartTail(g))) && !src) ed.afterJob();
 }
 
 /**
@@ -467,7 +482,7 @@ export async function startJobAt(ed: Editor, preview: Moves, i: number, frac: nu
   const at = formatDuration(Math.max(0, total - est.total));
   const g = await prepareGCode(job, device, est, t('{name} ab {at}', { name: src?.name ?? 'KizamuBeam', at }), src?.layer ?? ((i) => ed.layer(i)));
   notify(t('Job ab {at} gestartet, geschätzt {total}.', { at, total: formatDuration(est.total) }));
-  return runGCode(g);
+  return runGCode(withTopWisdomStartTail(g));
 }
 
 /** One frame lap; true if it was started. Later laps of a continuous frame stop instead of asking about the work area. */
@@ -1056,6 +1071,17 @@ function laserTab(ed: Editor): HTMLElement {
     pinTxt,
     h('div', { class: 'conn-row' }, portSel, refreshBtn, connBtn),
     h('div', { class: 'laser-grid' }, startB, pauseB, stopB, frameB, contourB, homeB, originB, previewB, saveB),
+    (() => {
+      const c = h('input', { type: 'checkbox' }) as HTMLInputElement;
+      c.checked = false;
+      c.addEventListener('change', () => setTopWisdomHostStartTail(c.checked));
+      return h('label', {
+        class: 'check',
+        hidden: true,
+        'data-tw-start-tail': '1',
+        title: t('Test: nach dem Speichern den Host-Start-tail (E1 04 D1 00) senden. Standard aus.'),
+      }, c, t('Host-Start-tail senden'));
+    })(),
     ruidaMemB,
     frameViewRow,
     bar,
@@ -1217,6 +1243,15 @@ function laserTab(ed: Editor): HTMLElement {
     root.querySelectorAll<HTMLElement>('[data-tw-hide]').forEach((el) => { el.hidden = tw; });
     const twStartNote = root.querySelector<HTMLElement>('[data-tw-start-note]');
     if (twStartNote) twStartNote.hidden = !tw;
+    const twStartTail = root.querySelector<HTMLElement>('[data-tw-start-tail]');
+    if (twStartTail) {
+      twStartTail.hidden = !tw;
+      const input = twStartTail.querySelector('input');
+      if (input) {
+        input.checked = twHostStartTail;
+        input.disabled = busy;
+      }
+    }
     framePointerB.classList.toggle('cur', device.frameView !== 'tool');
     frameToolB.classList.toggle('cur', device.frameView === 'tool');
     frameViewRow.hidden = !device.pointerOffset?.enabled;

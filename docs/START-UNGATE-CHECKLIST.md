@@ -13,7 +13,7 @@ implied by coding progress. Authoritative gates today:
 | Mode | Behavior |
 |---|---|
 | PC Start | **LCD path encoder** (`build_save_out_from_gcode`) → serial **store** — never `build_centred_job_out` |
-| Host Start-tail | **`TOPWISDOM_HOST_START_TAIL = false`** — gated; no tube fire |
+| Host Start-tail | testing checkbox under Start, **default off**. Unchecked: store `.out` only. Checked: may send `E1 04 D1 00` after store |
 | Contour/Frame | densify `FRAME_MAX_CHORD_MM = 2.0` |
 | Save circles | **192** `a1` chords |
 | Virtual device | `kizamubeam.virtual-tl410c` |

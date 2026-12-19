@@ -6425,5 +6425,9 @@
   "Empfindlichkeit": "Sensitivity",
   "Mindestgröße (mm²)": "Minimum size (mm²)",
   "Leeres Bett": "Empty bed",
-  "Je Werkstück gruppieren": "Group per workpiece"
+  "Je Werkstück gruppieren": "Group per workpiece",
+  "Host-Start-tail senden": "Send host Start-tail",
+  "Test: nach dem Speichern den Host-Start-tail (E1 04 D1 00) senden. Standard aus.": "Testing: after store, send the host Start-tail (E1 04 D1 00). Default off.",
+  "TopWisdom: PC-Start speichert das LCD-Pfad-.out (ohne Host-Start-tail). Schneiden: Panel-Start. Range / Reading File am Bedienfeld.": "TopWisdom: PC Start stores the LCD path .out (no host Start-tail). Cut with panel Start. Range / Reading File on the panel.",
+  "Pfad-.out speichern (LCD-Encoder). Schneiden: Panel-Start.": "Store path .out (LCD encoder). Cut with panel Start."
 }
