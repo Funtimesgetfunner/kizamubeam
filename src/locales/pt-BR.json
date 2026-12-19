@@ -6425,5 +6425,9 @@
   "Empfindlichkeit": "Sensibilidade",
   "Mindestgröße (mm²)": "Tamanho mínimo (mm²)",
   "Leeres Bett": "Mesa vazia",
-  "Je Werkstück gruppieren": "Agrupar por peça"
+  "Je Werkstück gruppieren": "Agrupar por peça",
+  "Testing check": "Testing check",
+  "Test: nach dem Speichern den Host-Start-tail (E1 04 D1 00) senden. Standard aus.": "Teste: após gravar, enviar o Start-tail do host (E1 04 D1 00). Padrão: desligado.",
+  "TopWisdom: PC-Start speichert das LCD-Pfad-.out (ohne Host-Start-tail). Schneiden: Panel-Start. Range / Reading File am Bedienfeld.": "TopWisdom: Start no PC grava o .out de caminho LCD (sem Start-tail do host). Corte: Start do painel. Range / Reading File no painel.",
+  "Pfad-.out speichern (LCD-Encoder). Schneiden: Panel-Start.": "Gravar .out de caminho (codificador LCD). Corte: Start do painel."
 }

@@ -6425,5 +6425,9 @@
   "Empfindlichkeit": "Sensibilité",
   "Mindestgröße (mm²)": "Surface minimale (mm²)",
   "Leeres Bett": "Plateau vide",
-  "Je Werkstück gruppieren": "Grouper par pièce"
+  "Je Werkstück gruppieren": "Grouper par pièce",
+  "Testing check": "Testing check",
+  "Test: nach dem Speichern den Host-Start-tail (E1 04 D1 00) senden. Standard aus.": "Test : après l’enregistrement, envoyer le Start-tail hôte (E1 04 D1 00). Désactivé par défaut.",
+  "TopWisdom: PC-Start speichert das LCD-Pfad-.out (ohne Host-Start-tail). Schneiden: Panel-Start. Range / Reading File am Bedienfeld.": "TopWisdom : le Start PC enregistre le .out de trajectoire LCD (sans Start-tail hôte). Découpe : Start du panneau. Range / Reading File sur le panneau.",
+  "Pfad-.out speichern (LCD-Encoder). Schneiden: Panel-Start.": "Enregistrer le .out de trajectoire (encodeur LCD). Découpe : Start du panneau."
 }
